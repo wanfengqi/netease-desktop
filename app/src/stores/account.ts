@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { toDataURL } from 'qrcode';
 import { NeteaseRepository } from '../data/repository/netease';
 import type { LoginState } from '../data/repository/types';
@@ -31,6 +31,8 @@ export const useAccountStore = defineStore('account', () => {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
   let busy = false;
+  let profileRequest = 0;
+  let expiresAt = 0;
 
   const hasCookie = computed(() => config.cookie !== '');
 
@@ -47,16 +49,19 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   async function refresh(): Promise<void> {
+    const request = ++profileRequest;
+    const credential = config.cookie;
     loading.value = true;
     error.value = '';
     try {
-      profile.value = hasCookie.value
+      const result = hasCookie.value
         ? await api.loginState()
         : { loggedIn: false, nickname: '', userId: null };
+      if (request === profileRequest && credential === config.cookie) profile.value = result;
     } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
+      if (request === profileRequest) error.value = err instanceof Error ? err.message : String(err);
     } finally {
-      loading.value = false;
+      if (request === profileRequest) loading.value = false;
     }
   }
 
@@ -67,6 +72,11 @@ export const useAccountStore = defineStore('account', () => {
 
   async function check(token: number): Promise<void> {
     if (token !== generation || busy || !key) return;
+    if (Date.now() >= expiresAt) {
+      stopPolling();
+      qrStatus.value = 'expired';
+      return;
+    }
     busy = true;
     try {
       const result = await api.qrCheck(key);
@@ -84,7 +94,7 @@ export const useAccountStore = defineStore('account', () => {
         config.update({ cookie: result.cookie });
         await config.flush();
         await refresh();
-        await home.loadDaily(true);
+        void home.loadDaily(true);
         qrStatus.value = 'idle';
         qrImage.value = '';
       } else {
@@ -97,7 +107,7 @@ export const useAccountStore = defineStore('account', () => {
       qrStatus.value = 'error';
       schedule(token);
     } finally {
-      busy = false;
+      if (token === generation) busy = false;
     }
   }
 
@@ -105,14 +115,20 @@ export const useAccountStore = defineStore('account', () => {
     stopPolling();
     const token = generation;
     qrStatus.value = 'loading';
+    qrImage.value = '';
     qrMessage.value = '';
     error.value = '';
     checks.value = 0;
     try {
-      key = await api.qrKey();
-      const created = await api.qrCreate(key);
+      await config.load();
+      const freshKey = await api.qrKey();
+      const created = await api.qrCreate(freshKey);
       if (token !== generation) return;
-      qrImage.value = await toDataURL(created.qrContent, { width: 220, margin: 2 });
+      const image = await toDataURL(created.qrContent, { width: 220, margin: 2 });
+      if (token !== generation) return;
+      key = freshKey;
+      expiresAt = Date.now()+120000;
+      qrImage.value = image;
       qrStatus.value = 'waiting';
       schedule(token);
     } catch (err) {
@@ -124,6 +140,9 @@ export const useAccountStore = defineStore('account', () => {
 
   async function logout(): Promise<void> {
     stopPolling();
+    profileRequest++;
+    loading.value = false;
+    error.value = '';
     try {
       await api.logout();
     } catch {
@@ -137,6 +156,5 @@ export const useAccountStore = defineStore('account', () => {
     await home.loadDaily(true);
   }
 
-  onBeforeUnmount(stopPolling);
   return { profile, loading, error, qrStatus, qrImage, qrMessage, checks, hasCookie, configure, refresh, createQr, logout, stopPolling };
 });

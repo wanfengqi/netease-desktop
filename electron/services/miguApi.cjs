@@ -29,6 +29,7 @@ const FUNCTIONS = {
   getSongInfo: { fn: 'getSongInfo', args: ['contentIds'] },
   getAlbumInfo: { fn: 'getAlbumInfo', args: ['albumId'] },
   getTodayRecommend: { fn: 'getTodayRecommend', args: ['pacmToken'] },
+  getRankInfo: { fn:'getRankInfo', args:['rankId','page'] },
   getRankIndex: { fn: 'getRankIndex', args: [] },
   getRecommendPlaylist: { fn: 'getRecommendPlaylist', args: [] },
   getNewSongList: { fn: 'getNewSongList', args: [] },
@@ -46,12 +47,9 @@ function log(...args) {
 
 /** 打包后 SDK 在 asar.unpacked 里，动态 import 需要绝对 file URL */
 function candidateEntries(appPath) {
-  const out = [];
-  if (typeof appPath === 'string' && appPath) {
-    out.push(path.join(appPath.replace('app.asar', 'app.asar.unpacked'), 'node_modules', 'migu-api-enhanced', 'dist', 'index.mjs'));
-  }
-  out.push(path.join(__dirname, '..', '..', 'node_modules', 'migu-api-enhanced', 'dist', 'index.mjs'));
-  return out;
+  // WebView2 版已把 SDK 编进服务文件，不能在上级目录寻找同名模块。
+  if (!appPath?.endsWith('app.asar')) return [];
+  return [path.join(appPath + '.unpacked', 'node_modules', 'migu-api-enhanced', 'dist', 'index.mjs')];
 }
 
 async function getModule(appPath) {
@@ -89,7 +87,7 @@ async function getModule(appPath) {
  */
 async function call(method, args, appPath) {
   const spec = FUNCTIONS[method];
-  if (!spec) return { ok: false, error: '未授权的方法: ' + String(method) };
+  if (!Object.hasOwn(FUNCTIONS, method)) return { ok: false, error: '未授权的方法: ' + String(method) };
   const list = Array.isArray(args) ? args : [];
   try {
     const sdk = await getModule(appPath);

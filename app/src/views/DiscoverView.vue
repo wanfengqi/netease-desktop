@@ -1,19 +1,5 @@
 <script setup lang="ts">
-/**
- * 排行榜 / 发现（S5）。
- *
- * 两个来源的榜单**天然不是一回事**，所以分 tab 而不是硬揉成一个列表：
- *
- *  - 网易云 /toplist 是 65 个"歌单"实体（有 id、有曲目）。实测 /playlist/detail?id=19723756
- *    直接返回 100 首，所以点进去可以**原样复用 PlaylistView** —— 榜单就是一个 id 可用的歌单，
- *    不重写详情页（硬约束：不许重复实现已通过验收的能力）。
- *
- *  - 咪咕 getRankIndex 是 2 个分组（咪咕特色榜 5 个 / 咪咕尖叫榜 4 个）下的 rankId，
- *    而 rankId **不是**歌单 id：实测 getPlaylistSong(rankId) 返回"歌单不存在"。
- *    取曲目要走 getRankInfo，但主进程白名单里没有这个方法（见报告"做不到的"）。
- *    因此咪咕榜单本阶段只做索引展示 + 明确的"详情未接入"说明，不假装能播。
- */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted } from 'vue';
 import Icon from '../components/Icon.vue';
 import RecommendCard from '../components/RecommendCard.vue';
 import SectionHeader from '../components/SectionHeader.vue';
@@ -22,15 +8,12 @@ import type { Playlist } from '../data/normalize';
 import type { ToplistItem } from '../data/repository/types';
 import { useHomeStore } from '../stores/home';
 import { useNavigationStore } from '../stores/navigation';
-import { useToastStore } from '../stores/toast';
+import { useConfigStore } from '../stores/config';
 
 const home = useHomeStore();
 const nav = useNavigationStore();
-const toast = useToastStore();
-
-/** tab 是纯本地状态：切换不重发请求（两个列表在 onMounted 时一起拉） */
-const tab = ref<'netease' | 'migu'>('netease');
-
+const config = useConfigStore();
+const tab = computed({ get: () => config.source, set: source => config.setSource(source) });
 const toplistCount = computed(() => home.toplists.items.length);
 const rankGroupCount = computed(() => home.miguRanks.items.length);
 const rankCount = computed(() =>
@@ -54,12 +37,9 @@ function openToplist(item: ToplistItem): void {
   nav.openPlaylist(playlist);
 }
 
-/**
- * 咪咕榜单详情：接口没接进主进程白名单，如实提示而不是给一个点不动的卡片。
- * 用 toast 而不是静默 —— 用户点了要有反馈。
- */
-function openMiguRank(rankName: string): void {
-  toast.push('「' + rankName + '」的曲目接口（getRankInfo）未接入主进程白名单，本阶段只能展示榜单索引', 'warn');
+function openMiguRank(rank:{rankId:string; rankName:string; imageUrl:string}): void {
+  nav.openPlaylist({source:'migu',id:'rank:'+rank.rankId,name:rank.rankName,cover:rank.imageUrl,
+    creator:'咪咕音乐',count:0,playCount:''});
 }
 
 onMounted(() => {
@@ -92,7 +72,7 @@ onMounted(() => {
           <span class="disc-count">{{ rankGroupCount }} 组 / {{ rankCount }} 个</span>
         </button>
       </div>
-      <span class="disc-note">点开任何一个榜单即可播放整张榜</span>
+      <span class="disc-note">排行榜</span>
     </header>
 
     <div class="disc-body">
@@ -126,7 +106,7 @@ onMounted(() => {
           v-else-if="home.toplists.status === 'empty'"
           kind="empty"
           title="没有拿到榜单"
-          detail="接口返回了空列表，稍后再试"
+          detail="暂时没有可用的榜单，请稍后再试"
         />
         <SectionState v-else kind="unsupported" title="榜单暂不可用" :detail="home.toplists.error" />
       </template>
@@ -140,9 +120,6 @@ onMounted(() => {
             class="rank-group"
           >
             <SectionHeader :title="group.style || '咪咕榜单'" :hint="group.ranks.length + ' 个'">
-              <template #action>
-                <span class="group-note">曲目接口未接入，仅索引</span>
-              </template>
             </SectionHeader>
             <div class="grid">
               <RecommendCard
@@ -152,7 +129,7 @@ onMounted(() => {
                 subtitle="咪咕榜单"
                 :cover="rank.imageUrl"
                 badge="排行"
-                @open="openMiguRank(rank.rankName)"
+                @open="openMiguRank(rank)"
               />
             </div>
           </section>

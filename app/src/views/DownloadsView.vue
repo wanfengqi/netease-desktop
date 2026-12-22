@@ -1,29 +1,88 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
-import { useDownloadsStore } from '../stores/downloads';
-import { usePlayerStore } from '../stores/player';
+import {computed,onMounted,ref} from 'vue';
+import {useDownloadsStore} from '../stores/downloads';
+import {usePlayerStore} from '../stores/player';
+import {key} from '../data/normalize';
+import type {DownloadRecord} from '../types/offline';
 import DownloadActions from '../components/DownloadActions.vue';
-const downloads = useDownloadsStore(); const player = usePlayerStore();
-onMounted(() => { void downloads.init(); }); onBeforeUnmount(() => downloads.dispose());
-const labels = { queued: '等待中', downloading: '下载中', completed: '已完成', failed: '失败', cancelled: '已取消' } as const;
-function percent(value: number): string { return Math.round(value * 100) + '%'; }
-async function play(index: number): Promise<void> { await player.playList(downloads.completed, index); }
+import Cover from '../components/Cover.vue';
+import Icon from '../components/Icon.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+
+const downloads=useDownloadsStore(),player=usePlayerStore();
+const deleting=ref<DownloadRecord>();
+const available=computed(()=>player.queueSongs.filter(song=>song.source!=='local'));
+const total=computed(()=>downloads.records.reduce((n,r)=>n+r.size,0));
+const status={completed:'已下载',failed:'下载失败',queued:'等待中',downloading:'下载中',cancelled:'已取消'};
+function play(record:DownloadRecord) {
+  if(player.songKey===record.id) return player.toggle();
+  const index=downloads.completed.findIndex(song=>key(song)===record.id);
+  if(index>=0) return player.playList(downloads.completed,index);
+}
+function confirmDelete(){
+  if(deleting.value) void downloads.remove(deleting.value.id,true);
+  deleting.value=undefined;
+}
+onMounted(()=>downloads.init());
 </script>
 <template>
-<div class="downloads-view">
-<header class="page-head"><div><h1>下载管理</h1><p>仅供本应用离线播放；下载地址不会被保存</p></div><DownloadActions :songs="player.queueSongs" label="下载当前队列" /></header>
-<section class="destination"><div><span>下载目录</span><strong>{{ downloads.directory || '尚未设置' }}</strong></div><button @click="downloads.chooseDirectory()">选择目录</button></section>
-<div v-if="downloads.error" class="error">{{ downloads.error }}</div>
-<div class="queue-head"><h2>下载记录 <span>{{ downloads.records.length }}</span></h2><span>{{ downloads.completed.length }} 首可离线播放</span></div>
-<div v-if="downloads.records.length === 0" class="empty"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" /></svg><p>还没有下载任务</p><span>在歌曲菜单或当前队列中开始下载</span></div>
-<div v-else class="records">
-<article v-for="record in downloads.records" :key="record.id" class="record" :data-download-id="record.id" :data-status="record.status">
-<div class="record-info"><div class="record-title"><strong>{{ record.song.name }}</strong><span :class="'status-' + record.status">{{ labels[record.status] }}</span></div><p>{{ record.song.artistText }} · {{ record.song.album.name || '未知专辑' }}</p><div v-if="record.status === 'downloading' || record.status === 'queued'" class="progress"><i :style="{ width: percent(record.progress) }" /></div><small v-if="record.status === 'downloading'">{{ record.received }} / {{ record.total || '?' }} bytes · {{ percent(record.progress) }}</small><small v-else-if="record.status === 'completed'">{{ record.size }} bytes · SHA-256 {{ record.sha256.slice(0, 12) }}</small><small v-else class="failure">{{ record.error }}</small></div>
-<div class="record-actions"><button v-if="record.status === 'completed'" class="play" @click="play(downloads.completed.findIndex((s) => s.source + ':' + String(s.id) === record.id))">播放</button><button v-if="record.status === 'queued' || record.status === 'downloading'" @click="downloads.cancel(record.id)">取消</button><button v-if="record.status === 'failed' || record.status === 'cancelled'" @click="downloads.retry(record)">重试</button><button v-if="record.status !== 'downloading' && record.status !== 'queued'" title="仅删除记录" @click="downloads.remove(record.id, false)">删记录</button><button v-if="record.status !== 'downloading' && record.status !== 'queued'" title="删除记录和本地文件" @click="downloads.remove(record.id, true)">删文件</button></div>
-</article>
-</div>
-</div>
+  <div class="offline">
+    <header>
+      <div>
+        <h1>下载管理</h1>
+        <p>{{ downloads.completed.length }} 首已下载 · {{ (total/1048576).toFixed(1) }} MB</p>
+      </div>
+      <button v-if="downloads.completed.length" class="primary-action" @click="player.playList(downloads.completed)"><Icon name="play" :size="14"/>播放全部</button>
+      <DownloadActions :songs="available" label="下载播放队列"/>
+    </header>
+    <div class="directory">
+      <Icon name="local"/>
+      <span class="s3-truncate" :title="downloads.directory">{{ downloads.directory || '选择保存音乐的文件夹' }}</span>
+      <button class="action" @click="downloads.chooseDirectory">{{ downloads.directory?'更改目录':'选择目录' }}</button>
+    </div>
+    <p class="error" v-if="downloads.error">{{ downloads.error }}</p>
+    <div v-if="!downloads.records.length" class="empty">
+      <Icon name="downloads" :size="40"/>
+      <h2>还没有下载记录</h2>
+      <p>在歌曲的更多菜单中选择下载，或在这里下载播放队列。仅提供试听的曲目会跳过。</p>
+    </div>
+    <article v-for="record in downloads.records" :key="record.id" :data-status="record.status" :data-download-id="record.id">
+      <Cover :src="record.song.album.picUrl" :size="44"/>
+      <div class="info">
+        <div class="name s3-truncate" :title="record.song.name">{{ record.song.name }}</div>
+        <p class="s3-truncate" :title="record.error">{{ record.song.artistText }} · {{ status[record.status] }}
+          <template v-if="record.status==='completed'"> · {{ (record.size/1048576).toFixed(1) }} MB</template>
+          <template v-else-if="record.status==='failed'"> · {{ record.error }}</template>
+          <template v-else-if="record.status==='downloading'"> · {{ record.total? Math.floor(record.progress*100)+'%' : (record.received/1048576).toFixed(1)+' MB' }}</template>
+        </p>
+        <progress v-if="record.status==='downloading'" :value="record.total ? record.progress : undefined" max="1" aria-label="下载进度"/>
+      </div>
+      <button v-if="['downloading','queued'].includes(record.status)" class="action" @click="downloads.cancel(record.id)">取消</button>
+      <template v-else>
+        <button v-if="record.status==='completed'" class="action" @click="play(record)">{{ player.songKey===record.id && player.playing ? '暂停':'播放' }}</button>
+        <button v-else class="action" :disabled="downloads.loading" @click="downloads.start([record.song])">重试</button>
+        <button class="action" title="保留文件，仅移除记录" @click="downloads.remove(record.id,false)">移除记录</button>
+        <button v-if="record.status==='completed'" class="action danger" @click="deleting=record">删除文件</button>
+      </template>
+    </article>
+    <ConfirmDialog :open="!!deleting" title="将文件移到回收站？" :message="'将移除《'+deleting?.song.name+'》的下载记录，并把对应文件移到回收站。'"
+      danger confirm-text="移到回收站" @cancel="deleting=undefined" @confirm="confirmDelete"/>
+  </div>
 </template>
 <style scoped>
-.downloads-view{flex:1;min-height:0;padding:24px 28px;overflow:auto}.page-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}h1{margin:0 0 6px;color:var(--text-strong);font-size:25px}.page-head p{margin:0;color:var(--text-muted);font-size:12px}.destination{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border:1px solid var(--app-border);border-radius:var(--radius);background:var(--panel-bg)}.destination div{display:flex;flex-direction:column;gap:5px;min-width:0}.destination span{font-size:11px;color:var(--text-muted)}.destination strong{font-size:12px;font-weight:400;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.destination button,.record-actions button{flex:0 0 auto;border:1px solid var(--app-border);border-radius:14px;background:transparent;color:var(--text);padding:5px 12px;font-size:11px;cursor:pointer}.destination button:hover,.record-actions button:hover{border-color:var(--accent);color:var(--accent)}.error{padding:10px 12px;margin-top:12px;background:var(--accent-dim);color:var(--accent);border-radius:6px;font-size:12px}.queue-head{display:flex;align-items:center;justify-content:space-between;margin:22px 0 10px}h2{margin:0;font-size:15px;color:var(--text-strong)}h2 span{font-size:11px;color:var(--text-muted);font-weight:400}.queue-head>span{font-size:11px;color:var(--text-muted)}.empty{display:flex;flex-direction:column;align-items:center;padding:65px 20px;color:var(--text-muted);gap:8px}.empty svg{width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:1.3}.empty p{margin:0;color:var(--text);font-size:14px}.empty span{font-size:11px}.records{display:flex;flex-direction:column;gap:8px}.record{display:flex;align-items:center;gap:15px;padding:13px 15px;border-radius:var(--radius);background:var(--panel-bg);border:1px solid var(--app-border)}.record-info{flex:1;min-width:0}.record-title{display:flex;align-items:center;gap:10px}.record-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--text-strong)}.record-title>span{flex:0 0 auto;font-size:10px}.status-completed{color:var(--accent)}.status-failed{color:var(--accent)}.record p{margin:4px 0;color:var(--text-muted);font-size:11px}.record small{color:var(--text-muted);font-size:10px}.record small.failure{color:var(--accent)}.progress{height:3px;background:var(--panel-hover);margin:8px 0 5px}.progress i{display:block;height:100%;background:var(--accent)}.record-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}.record-actions .play{background:var(--accent);border-color:var(--accent);color:var(--text-on-accent)}
+.offline{flex:1;min-height:0;overflow:auto;padding:14px var(--gutter) 30px}
+header,.directory,article{display:flex;gap:12px;align-items:center}
+header>div{margin-right:auto}
+h1,h2,p{margin:0}
+h1{font-size:26px}
+h2{font-size:17px;margin-top:10px}
+p{font-size:13px;color:var(--text-muted);margin-top:5px}
+.directory{margin:22px 0 16px;padding:14px 18px;background:var(--panel-bg);border-radius:12px}
+.directory span,.info{flex:1;min-width:0}
+.error,.danger:hover{color:var(--accent)}
+.empty{text-align:center;max-width:430px;margin:clamp(34px,12vh,140px) auto;color:var(--text-muted);line-height:1.9}
+article{border-bottom:1px solid var(--app-border);padding:14px 5px}
+.name{font-size:15px;color:var(--text-strong)}
+article .action{height:30px;font-size:12px;padding:0 12px}
+progress{display:block;width:95%;height:5px;margin-top:7px}
 </style>

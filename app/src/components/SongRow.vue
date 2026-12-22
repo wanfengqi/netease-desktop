@@ -1,12 +1,5 @@
 <script setup lang="ts">
-/**
- * 歌曲行（S3）。
- *
- * 交互契约：
- *  · 整行单击 = 播放"这个列表里的这一首"（不是只播这一首 —— 否则队列永远是单曲）
- *  · hover 时左侧序号位换成播放/暂停图标（正在播的那首常驻显示状态）
- *  · 右键弹菜单：下一首播放 / 加入队列 / 复制歌名
- */
+import { openSongMenu } from './SongMenu.vue';
 import { computed } from 'vue';
 import { useFavoritesStore } from '../stores/favorites';
 import { useToastStore } from '../stores/toast';
@@ -14,7 +7,7 @@ import type { Song } from '../data/normalize';
 import { key } from '../data/normalize';
 import Cover from './Cover.vue';
 import Icon from './Icon.vue';
-import { formatDuration } from '../stores/player';
+import { formatDuration,usePlayerStore } from '../stores/player';
 
 const props = withDefaults(
   defineProps<{
@@ -31,10 +24,10 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'play', index: number): void;
-  (e: 'context', payload: { song: Song; x: number; y: number }): void;
 }>();
 
 const favorites = useFavoritesStore();
+const player = usePlayerStore();
 const toast = useToastStore();
 
 const active = computed(() => props.activeKey !== '' && props.activeKey === key(props.song));
@@ -48,8 +41,9 @@ function onFavorite(): void {
 const durationText = computed(() => formatDuration(props.song.duration));
 const vip = computed(() => Boolean(props.song.vip));
 
-function onContext(event: MouseEvent): void {
-  emit('context', { song: props.song, x: event.clientX, y: event.clientY });
+function play(){
+  if (active.value) void player.toggle();
+  else emit('play',props.index);
 }
 </script>
 
@@ -59,9 +53,11 @@ function onContext(event: MouseEvent): void {
     :class="{ 'is-active': active }"
     role="button"
     tabindex="0"
-    @click="emit('play', index)"
-    @keydown.enter="emit('play', index)"
-    @contextmenu.prevent="onContext"
+    :aria-label="(active && playing ? '暂停 ' : '播放 ') + song.name"
+    @click="play"
+    @keydown.enter.self.prevent="play"
+    @keydown.space.self.prevent="play"
+    @contextmenu.prevent="openSongMenu(song,$event)"
   >
     <div class="row-index">
       <span class="row-num">{{ index + 1 }}</span>
@@ -69,7 +65,7 @@ function onContext(event: MouseEvent): void {
         <Icon :name="active && playing ? 'pause' : 'play'" :size="14" />
       </span>
     </div>
-    <Cover :src="song.album.picUrl" :size="36" :radius="4" />
+    <Cover :src="song.album.picUrl" :size="39" :radius="6" />
     <div class="row-main">
       <div class="row-title s3-truncate">
         <span class="row-name">{{ song.name }}</span>
@@ -79,22 +75,27 @@ function onContext(event: MouseEvent): void {
     </div>
     <div v-if="showAlbum" class="row-album s3-truncate">{{ song.album.name || '—' }}</div>
     <div
-      class="row-fav"
+      class="row-fav" data-testid="track-favorite"
       :class="{ 'is-on': favorited }"
       role="button"
       tabindex="0"
       :title="favorited ? '取消收藏' : '收藏'"
       @click.stop="onFavorite"
       @keydown.enter.stop="onFavorite"
+      @keydown.space.stop.prevent="onFavorite"
     >
       <Icon :name="favorited ? 'heartFilled' : 'heart'" :size="14" />
     </div>
+    <button class="icon-btn more" title="更多操作" @click.stop="openSongMenu(song,$event)"><Icon name="more" :size="17"/></button>
     <div class="row-duration">{{ durationText }}</div>
   </div>
 </template>
 
 <style scoped>
+.row .more{width:26px;height:26px;opacity:0}
+.row:hover .more,.row:focus-within .more{opacity:1}
 .row {
+  height:56px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -200,7 +201,7 @@ function onContext(event: MouseEvent): void {
   align-items: center;
   gap: 6px;
   color: var(--text-strong);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .row-name {
@@ -221,7 +222,7 @@ function onContext(event: MouseEvent): void {
 
 .row-artist {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -233,7 +234,7 @@ function onContext(event: MouseEvent): void {
 }
 
 .row-duration {
-  flex: 0 0 52px;
+  flex: 0 0 42px;
   text-align: right;
   font-size: 12px;
   color: var(--text-muted);

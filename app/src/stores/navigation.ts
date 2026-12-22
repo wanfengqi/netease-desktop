@@ -8,7 +8,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import type { Album, Artist, Playlist } from '../data/normalize';
-import type { NavKey } from '../nav';
+import type { NavKey, LibrarySection } from '../nav';
 
 export type ViewRoute =
   | { name: 'home' }
@@ -38,6 +38,13 @@ const NAV_ROUTES: Record<NavKey, ViewRoute> = {
 
 export const useNavigationStore = defineStore('navigation', () => {
   const stack = ref<ViewRoute[]>([{ name: 'home' }]);
+  const section = ref<LibrarySection>('favorites');
+  const playlistId = ref('');
+  function library(part: LibrarySection, id = ''): void {
+    section.value = part;
+    playlistId.value = id;
+    goNav('library');
+  }
 
   const current = computed<ViewRoute>(() => stack.value[stack.value.length - 1] ?? { name: 'home' });
   const depth = computed(() => stack.value.length);
@@ -72,7 +79,8 @@ export const useNavigationStore = defineStore('navigation', () => {
   }
 
   function openPlayer(): void {
-    push({ name: 'player' });
+    if (current.value.name === 'player') back();
+    else push({ name: 'player' });
   }
 
   function openPlaylist(playlist: Playlist): void {
@@ -94,6 +102,9 @@ export const useNavigationStore = defineStore('navigation', () => {
 
   return {
     stack,
+    section,
+    playlistId,
+    library,
     current,
     depth,
     canGoBack,

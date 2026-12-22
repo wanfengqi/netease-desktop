@@ -53,3 +53,17 @@ describe('account QR login state machine',()=>{
   await account.logout();expect(useConfigStore().cookie).toBe('');expect(account.profile.loggedIn).toBe(false);expect(saved.saved.some((patch)=>patch.cookie==='')).toBe(true);
  });
 });
+
+it('退出登录后晚到的账号信息不能重新显示旧昵称',async()=>{
+  bridge('existing-cookie');
+  await useConfigStore().load();
+  const account=useAccountStore();
+  let finish!:(v:LoginState)=>void;
+  account.configure({...api([]),loginState:()=>new Promise(resolve=>{finish=resolve})});
+  const pending=account.refresh();
+  await account.logout();
+  finish({loggedIn:true,nickname:'旧昵称',userId:41});
+  await pending;
+  expect(account.profile.loggedIn).toBe(false);
+  expect(account.loading).toBe(false);
+});

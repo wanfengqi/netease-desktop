@@ -9,7 +9,6 @@ const toast = useToastStore();
 
 <template>
   <div class="toast-host">
-    <transition-group name="toast">
       <div
         v-for="item in toast.items"
         :key="item.id"
@@ -20,7 +19,6 @@ const toast = useToastStore();
       >
         {{ item.message }}
       </div>
-    </transition-group>
   </div>
 </template>
 
@@ -62,14 +60,8 @@ const toast = useToastStore();
   background: var(--accent-dim);
 }
 
-.toast-enter-active,
-.toast-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
-}
-
-.toast-enter-from,
-.toast-leave-to {
-  opacity: 0;
-  transform: translateY(6px);
+@media (prefers-reduced-motion:no-preference) {
+  .toast {animation:appear .18s ease-out}
+  @keyframes appear {from {opacity:0;transform:translateY(6px)}}
 }
 </style>

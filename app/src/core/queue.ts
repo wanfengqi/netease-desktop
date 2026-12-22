@@ -1,18 +1,4 @@
-/**
- * 播放队列（纯状态机，零 DOM、零 Vue、零状态库）。
- *
- * 逐条对齐旧版 src/renderer/player.js:121-255 —— 包括那些不显眼但真实存在的分支：
- *
- *   · playAt(i) 在改 index **之前**先判断是否要把旧 index 压栈
- *     （keepHistory=true 的"回退动作"自己不再入栈，否则上一首会变成乒乓）
- *   · 栈上限 50，溢出时 shift 掉最旧的（不是丢弃最新的）
- *   · 栈里可能留有已被删除曲目的**过期索引**：removeAt 从不清理它，
- *     靠 popHistory() 弹出时做边界校验丢弃 —— 所以"上一首"有时会静默跳过几层
- *   · setQueue 清空历史；removeAt / clearQueue 不动历史
- *
- * 全部函数都是"旧 state 进、新 state 出"，不改入参 —— 这样 S3 的 store
- * 可以直接把结果塞进 ref，测试也不必清理全局状态。
- */
+/** 队列和回退栈一起维护，插入、删除、拖动都不能改变历史指向的歌。 */
 import { key, type Song, type SongKey } from '../data/normalize';
 
 /** 跳转历史栈上限（旧版硬编码 50） */
@@ -74,30 +60,27 @@ export function addToQueue(state: QueueState, song: Song): QueueState {
   return { ...state, items: [...state.items, song] };
 }
 
-/**
- * 插到当前曲后面（"下一首播放"）。
- * 旧版特判：队列为空或 index<0 时退化为 push，并把 index 拨到 0。
- */
 export function playNext(state: QueueState, song: Song): QueueState {
   if (!song) return state;
-  if (state.items.length === 0 || state.index < 0) {
-    return {
-      ...state,
-      items: [...state.items, song],
-      index: state.index < 0 ? 0 : state.index,
-    };
-  }
+  const at = state.index + 1;
   const items = [...state.items];
-  items.splice(state.index + 1, 0, song);
-  return { ...state, items };
+  items.splice(at, 0, song);
+  return { items, index: Math.max(0, state.index), history: state.history.map(i => i >= at ? i + 1 : i) };
 }
 
-/**
- * 删除第 i 首。
- * 旧版语义：i<index 时 index--；删的是当前曲则续播 min(i, len-1)，
- * 删空了则 index=-1、currentKey 变空。
- * 注意历史栈**不清理**（见文件头）。
- */
+export function moveAt(state: QueueState, from: number, to: number): QueueState {
+  if (!isPlayableIndex(state, from) || !isPlayableIndex(state, to) || from === to) return state;
+  const items = [...state.items];
+  items.splice(to, 0, ...items.splice(from, 1));
+  function remap(i: number) {
+    if (i === from) return to;
+    if (from < i && i <= to) return i - 1;
+    if (to <= i && i < from) return i + 1;
+    return i;
+  }
+  return { items, index: remap(state.index), history: state.history.map(remap) };
+}
+
 export function removeAt(state: QueueState, i: number): RemoveResult {
   if (!isPlayableIndex(state, i)) {
     return { state, removedCurrent: false, playIndex: NO_INDEX };
@@ -106,25 +89,9 @@ export function removeAt(state: QueueState, i: number): RemoveResult {
   const items = [...state.items];
   items.splice(i, 1);
 
-  let index = state.index;
-  if (i < state.index) index -= 1;
-
-  if (removedCurrent) {
-    if (items.length === 0) {
-      return {
-        state: { items, index: NO_INDEX, history: state.history },
-        removedCurrent: true,
-        playIndex: NO_INDEX,
-      };
-    }
-    index = Math.min(i, items.length - 1);
-    return {
-      state: { items, index, history: state.history },
-      removedCurrent: true,
-      playIndex: index,
-    };
-  }
-  return { state: { items, index, history: state.history }, removedCurrent: false, playIndex: NO_INDEX };
+  const history = state.history.filter(n => n !== i).map(n => n > i ? n - 1 : n);
+  const index = removedCurrent ? Math.min(i, items.length - 1) : state.index - Number(i < state.index);
+  return { state: { items, index, history }, removedCurrent, playIndex: removedCurrent ? index : NO_INDEX };
 }
 
 /**

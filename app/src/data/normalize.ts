@@ -195,10 +195,19 @@ export function miguSong(s: MiguSongRaw | null | undefined, extra: Partial<Song>
 
 /** 咪咕歌手热门歌曲块（结构是 x.txt/x.txt2/x.txt3/resId，没有歌手数组） */
 export function miguSingerSong(x: MiguSingerSongRaw, artistName = ''): Song {
+  let item = x.songItem;
+  if (x.songData) {
+    try { item = JSON.parse(x.songData); } catch { /* 缺少扩展数据时使用列表字段 */ }
+  }
+  if (item?.contentId && Array.isArray(item.singerList)) {
+    const full = miguSong(item);
+    if (full) return { ...full, copyrightId: full.copyrightId || x.copyrightId };
+  }
   return {
     source: 'migu',
     id: x.resId ?? '',
     contentId: x.resId,
+    ...(x.copyrightId ? {copyrightId:x.copyrightId} : {}),
     name: x.txt ?? '',
     artists: [{ name: x.txt2 ?? artistName }],
     artistText: x.txt2 ?? artistName,

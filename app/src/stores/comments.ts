@@ -39,6 +39,7 @@ export const useCommentsStore = defineStore('comments', () => {
     const key = song.source + ':' + String(song.id);
     const same = songKey.value === key && tab.value === nextTab;
     if (same && (loading.value || page.value > 0)) return;
+    reset();
     if (song.source !== 'netease') {
       songKey.value = key;
       items.value = [];
@@ -56,7 +57,7 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function loadMore(): Promise<void> {
-    if (loading.value || (page.value > 0 && !hasMore.value)) return;
+    if (!songKey.value.startsWith('netease:') || loading.value || (page.value > 0 && !hasMore.value)) return;
     const token = ++request;
     const nextPage = page.value + 1;
     const currentTab = tab.value;

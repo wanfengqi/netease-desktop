@@ -87,10 +87,10 @@ describe('shuffleStack（跳转历史栈）', () => {
     expect(q.history).toEqual([]); // 回退动作本身不入栈
   });
 
-  it('removeAt 不清理历史栈（旧版如此，靠 popHistory 的边界校验兜底）', () => {
+  it('删除历史指向的曲目后不跳到占用旧索引的另一首', () => {
     const q = visit(visit(makeQueue(5), 3), 4);
     expect(q.history).toEqual([3]);
-    expect(removeAt(q, 3).state.history).toEqual([3]);
+    expect(removeAt(q, 3).state.history).toEqual([]);
   });
 
   it('popHistory 丢弃过期索引（曲目已删除时静默跳过）', () => {

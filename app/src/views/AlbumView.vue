@@ -3,34 +3,18 @@
  * 专辑详情（S3）：与歌单页同构，但少了"创建者"，多了发行日期。
  * 复用同一套 head/body 布局类，避免三份几乎相同的样式各写一遍。
  */
-import { onMounted, ref, watch } from 'vue';
+import { useTrackPages } from './useTrackPages';
 import Cover from '../components/Cover.vue';
 import Icon from '../components/Icon.vue';
 import SongList from '../components/SongList.vue';
-import type { Album, Song } from '../data/normalize';
+import type { Album } from '../data/normalize';
 import { loadAlbumTracks } from '../data/source';
 import { usePlayerStore } from '../stores/player';
-import type { ContextMenuSelection } from '../types/ui';
 
 const props = defineProps<{ album: Album }>();
 
 const player = usePlayerStore();
-const songs = ref<Song[]>([]);
-const loading = ref(true);
-const error = ref('');
-
-async function load(): Promise<void> {
-  loading.value = true;
-  error.value = '';
-  try {
-    songs.value = await loadAlbumTracks(props.album);
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err);
-    songs.value = [];
-  } finally {
-    loading.value = false;
-  }
-}
+const {songs,loading,error,load}=useTrackPages(()=>props.album,loadAlbumTracks);
 
 async function play(index: number): Promise<void> {
   await player.playList(songs.value, index);
@@ -41,12 +25,6 @@ async function playAll(): Promise<void> {
   await player.playList(songs.value, 0);
 }
 
-function onContext(_payload: ContextMenuSelection): void {
-  void _payload;
-}
-
-onMounted(load);
-watch(() => props.album, load);
 </script>
 
 <template>
@@ -64,11 +42,14 @@ watch(() => props.album, load);
           <span v-if="album.size">{{ album.size }} 首</span>
         </div>
         <div class="detail-actions">
-          <button type="button" class="btn-primary" :disabled="loading || songs.length === 0" @click="playAll">
+          <button type="button" class="btn-primary" :disabled="songs.length === 0" @click="playAll">
             <Icon name="play" :size="14" />
-            播放全部
+            {{ loading || error ? '播放已加载' : '播放全部' }}
           </button>
-          <span class="detail-count">{{ songs.length }} 首可播</span>
+          <button v-if="error" class="action" @click="load">重试</button>
+          <span v-if="loading || error || !album.size || album.size!==songs.length" class="detail-count" role="status">
+            {{ error && songs.length ? '部分曲目加载失败' : loading ? '正在加载' : '已加载' }} · {{songs.length}} 首
+          </span>
         </div>
       </div>
     </header>
@@ -78,12 +59,11 @@ watch(() => props.album, load);
         :songs="songs"
         :active-key="player.songKey"
         :playing="player.playing"
-        :loading="loading"
-        :error="error"
+        :loading="loading && !songs.length"
+        :error="songs.length ? '' : error"
         empty-text="这张专辑没有曲目（或接口未返回）"
         :show-album="false"
         @play="play"
-        @context="onContext"
       />
     </div>
   </div>
@@ -167,7 +147,7 @@ watch(() => props.album, load);
 }
 
 .detail-count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 

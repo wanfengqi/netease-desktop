@@ -81,3 +81,21 @@ describe('config IPC persistence', () => {
     expect(store.error).toBe('');
   });
 });
+
+it('较慢的保存回执不会把后来调过的音量改回旧值',async()=>{
+  let unblock!: () => void;
+  const wait = new Promise<void>(resolve=>{unblock=resolve;});
+  Object.assign(globalThis, {window:{api:{config:{
+    load:async()=>({...BASE}), save:async(patch:Partial<NextConfig>)=>{await wait;return {...BASE,...patch};}
+  }}}});
+  const store=useConfigStore();
+  await store.load();
+  store.setVolume(0.1,false);
+  const first=store.flush();
+  store.setVolume(0.9,true);
+  unblock();
+  await first;
+  expect(store.volume).toBe(0.9);
+  expect(store.muted).toBe(true);
+  await store.flush();
+});

@@ -386,3 +386,89 @@ describe('Player persist — Vue 代理的深序列化边界', () => {
     })).not.toThrow();
   });
 });
+
+describe('播放过程中的队列编辑与异步中断', () => {
+  it('删除别的曲目不暂停，也不重载当前音频', async () => {
+    const { player, el } = makePlayer();
+    await player.playList([A, B, C], 1);
+    el.currentTime = 44;
+    await player.removeAt(0);
+    expect(player.snapshot.playing).toBe(true);
+    expect(el.paused).toBe(false);
+    expect(el.currentTime).toBe(44);
+    expect(player.currentIndex).toBe(0);
+    expect(el.play).toHaveBeenCalledTimes(1);
+    await player.toggle();
+    await player.removeAt(0);
+    expect(player.currentSong).toEqual(C);
+    expect(el.paused).toBe(true);
+  });
+
+  it('清空队列使仍在途的音频和试听标志过期', async () => {
+    const { el } = fakeElement();
+    const player = new Player({ engine: new AudioEngine({element:el}), fetchUrl: async () => ({url:'a', auditionMs:30000}) });
+    const pending = player.playList([A]);
+    player.clearQueue();
+    await pending;
+    expect(el.src).toBe('');
+    expect(player.snapshot).toMatchObject({playing:false, loading:false, auditionSecs:0});
+  });
+
+  it('失败后重试的仍是新歌，不能继续播放旧地址', async () => {
+    const { el } = fakeElement();
+    let missing = true;
+    const player = new Player({ engine:new AudioEngine({element:el}),
+      fetchUrl: async song => ({url:song.id===2 && missing ? null : song.name}) });
+    await player.playList([A,B]);
+    await player.next();
+    expect(el.src).toBe('');
+    expect(el.paused).toBe(true);
+    missing = false;
+    await player.toggle();
+    expect(el.src).toBe(B.name);
+    expect(player.snapshot.lastError).toBeNull();
+  });
+
+  it('过期回包不能结束新歌的加载或篡改试听信息', async () => {
+    const { el } = fakeElement();
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => {release=resolve;});
+    const player = new Player({engine:new AudioEngine({element:el}), fetchUrl:async song=>{
+      if(song.id===2) await wait;
+      return {url:song.name, auditionMs:song.id===1 ? 30000 : 0};
+    }});
+    player.setQueue([A,B]);
+    const a = player.playAt(0), b = player.playAt(1);
+    await a;
+    expect(player.snapshot.loading).toBe(true);
+    expect(player.snapshot.auditionSecs).toBe(0);
+    release();
+    await b;
+    expect(el.src).toBe(B.name);
+  });
+});
+
+it('队列拖动与下一首插入后仍能原路回退，当前音频不中断', async () => {
+  const { player, el } = makePlayer();
+  await player.playList([A,B,C],1);
+  await player.playAt(2);
+  await player.playAt(0);
+  player.insertNext(song(9,'新歌'));
+  player.moveAt(3,1);
+  player.moveAt(0,2);
+  expect(player.currentSong).toEqual(A);
+  expect(el.play).toHaveBeenCalledTimes(3);
+  await player.prev();
+  expect(player.currentSong).toEqual(C);
+  await player.prev();
+  expect(player.currentSong).toEqual(B);
+});
+it('重新打开时先定位队列和进度，用户按下播放后再从上次位置开始', async () => {
+  const { player, el } = makePlayer();
+  player.restore({songs:[A,B],currentKey:'netease:2',mode:'list',volume:0.5,muted:true,position:41});
+  expect(el.play).not.toHaveBeenCalled();
+  expect(player.snapshot.currentTime).toBe(41);
+  await player.toggle();
+  expect(el.currentTime).toBe(41);
+  expect(player.snapshot.playing).toBe(true);
+});

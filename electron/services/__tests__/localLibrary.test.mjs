@@ -33,3 +33,30 @@ describe('local library real filesystem scanning', () => {
   });
   it('enforces recursion depth', async () => { await fs.mkdir(path.join(root, 'music', 'a', 'b'), { recursive: true }); await fs.writeFile(path.join(root, 'music', 'a', 'b', 'deep.wav'), wav()); await library.addDirectory(path.join(root, 'music')); const result = await library.scan({ maxDepth: 1 }); expect(result.total).toBe(0); });
 });
+
+it('reads adjacent lyrics only for registered tracks and keeps nested roots after parent removal', async () => {
+  const folder = path.join(root,'music'), nested = path.join(folder,'nested');
+  const file = path.join(nested,'Two.wav');
+  await fs.writeFile(file,wav());
+  await fs.writeFile(path.join(nested,'Two.lrc'),'[00:01.50]本地歌词');
+  await library.addDirectory(folder);
+  await library.addDirectory(nested);
+  expect(await library.lyrics(file)).toBe('');
+  const result=await library.scan();
+  expect(result.total).toBe(1);
+  await library.removeDirectory(folder);
+  expect(await library.lyrics(file)).toContain('本地歌词');
+  await library.removeDirectory(nested);
+  expect(await library.lyrics(file)).toBe('');
+  expect((await fs.stat(file)).isFile()).toBe(true);
+});
+it('does not forget tracks while a drive is temporarily unavailable', async () => {
+  const folder=path.join(root,'music');
+  await fs.writeFile(path.join(folder,'One.wav'), wav());
+  await library.addDirectory(folder);
+  await library.scan();
+  await fs.rename(folder, path.join(root,'offline'));
+  const result=await library.scan();
+  expect(result.songs).toHaveLength(1);
+  expect(result.unavailable).toContain(folder);
+});

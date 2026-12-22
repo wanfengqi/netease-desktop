@@ -31,10 +31,11 @@ import {
 import type { Song } from '../data/normalize';
 import { migu, netease } from '../data/repository/index';
 import { useConfigStore } from './config';
+import { useSettingsStore } from './settings';
 import { usePlayerStore } from './player';
 
 /** 歌词来源标签，给空态文案用（"网易云未返回歌词" vs "咪咕未返回歌词"） */
-export type LyricSourceLabel = '网易云' | '咪咕';
+export type LyricSourceLabel = '网易云' | '咪咕' | '本地';
 
 /** 推给桌面歌词窗的整包数据；lines 里的 time 已经折算过 offset */
 export interface LyricSnapshot {
@@ -52,8 +53,11 @@ export const useLyricsStore = defineStore('lyrics', () => {
   const songTitle = ref('');
   const sourceLabel = ref<LyricSourceLabel>('网易云');
   const loading = ref(false);
+  const desktopOpen = ref(false);
   const error = ref('');
   const offset = ref(0);
+  const translations = ref<string[]>([]);
+  const effectiveOffset = computed(() => offset.value + doc.value.tagOffsetMs / 1000);
 
   /** 取歌词的会话 token：只有最后一次请求的结果能落地 */
   let token = 0;
@@ -78,7 +82,7 @@ export const useLyricsStore = defineStore('lyrics', () => {
 
   const lines = computed<readonly LyricLine[]>(() => doc.value.lines);
   /** 折算过偏移的显示用时间轴（桌面歌词窗也吃这一份） */
-  const shiftedLines = computed<readonly LyricLine[]>(() => shiftLines(doc.value.lines, offset.value));
+  const shiftedLines = computed<readonly LyricLine[]>(() => shiftLines(doc.value.lines, effectiveOffset.value));
   const hasLyrics = computed(() => isTimed(doc.value));
   /** 既无时间轴也无纯文本 —— 显示明确空态（不是空白） */
   const isEmpty = computed(() => isEmptyDoc(doc.value));
@@ -87,6 +91,9 @@ export const useLyricsStore = defineStore('lyrics', () => {
   const offsetLabel = computed(() => formatLyricOffset(offset.value));
 
   async function fetchRaw(song: Song): Promise<{ raw: string; translation: string }> {
+    if (song.source === 'local') {
+      return { raw: song.localPath ? await window.api.local.lyrics(song.localPath) : '', translation: '' };
+    }
     if (song.source === 'migu') {
       const data = await migu.lyric(song.contentId ?? String(song.id));
       return { raw: data.lyric, translation: data.translation };
@@ -100,6 +107,8 @@ export const useLyricsStore = defineStore('lyrics', () => {
     const currentToken = ++token;
     error.value = '';
     if (!song) {
+      translations.value = [];
+      loading.value = false;
       doc.value = emptyDoc();
       songKey.value = '';
       songTitle.value = '';
@@ -107,16 +116,21 @@ export const useLyricsStore = defineStore('lyrics', () => {
     }
     const key = (song.source || 'netease') + ':' + String(song.id ?? song.contentId ?? '');
     songTitle.value = song.name;
-    sourceLabel.value = song.source === 'migu' ? '咪咕' : '网易云';
+    sourceLabel.value = song.source === 'local' ? '本地' : song.source === 'migu' ? '咪咕' : '网易云';
     if (key === songKey.value && !isEmptyDoc(doc.value)) return;
 
     songKey.value = key;
     doc.value = emptyDoc();
+    translations.value = [];
     loading.value = true;
     try {
-      const { raw } = await fetchRaw(song);
+      const { raw, translation } = await fetchRaw(song);
       if (currentToken !== token) return; // 过期响应：静默丢弃
       doc.value = parseLrc(raw);
+      if (translation) {
+        const translated = new Map(parseLrc(translation).lines.map(line => [line.time, line.text]));
+        translations.value = doc.value.lines.map(line => translated.get(line.time) || '');
+      }
     } catch (err) {
       if (currentToken !== token) return;
       doc.value = emptyDoc();
@@ -127,14 +141,14 @@ export const useLyricsStore = defineStore('lyrics', () => {
   }
 
   function indexAt(seconds: number): number {
-    return currentIndexAt(doc.value.lines, seconds, offset.value);
+    return currentIndexAt(doc.value.lines, seconds, effectiveOffset.value);
   }
 
   /** 点某行 → 目标播放位置（秒），已含偏移 */
   function seekTargetFor(index: number): number {
     const line = doc.value.lines[index];
     if (!line) return 0;
-    return seekTimeForLine(line, offset.value);
+    return seekTimeForLine(line, effectiveOffset.value);
   }
 
   function setOffset(value: number): void {
@@ -164,6 +178,8 @@ export const useLyricsStore = defineStore('lyrics', () => {
 
   return {
     doc,
+    desktopOpen,
+    translations,
     songKey,
     songTitle,
     sourceLabel,
@@ -215,6 +231,7 @@ interface WinApiLike {
   enterMini?(): Promise<boolean>;
   exitMini?(): Promise<boolean>;
   isMini?(): Promise<boolean>;
+  onMiniExit?(handler: () => void): () => void;
   onMiniRequestState?(handler: () => void): () => void;
 }
 
@@ -254,6 +271,7 @@ function pushMiniState(): void {
   if (!api?.win?.pushMini || !ctx) return;
   const song = ctx.player.song;
   api.win.pushMini({
+    theme: useSettingsStore().settings.theme,
     title: song?.name ?? '未在播放',
     artist: song?.artistText ?? '主窗口里点一首歌',
     cover: song?.album.picUrl ?? '',
@@ -270,15 +288,9 @@ function pushLyricState(): void {
   const song = ctx.player.song;
   api.lyric.push({ kind: 'track', ...ctx.lyrics.snapshot(song?.name ?? '', song?.artistText ?? '') });
   api.lyric.push({ kind: 'state', playing: ctx.player.playing, theme: readTheme() });
+  api.lyric.push({ kind: 'tick', time: ctx.player.currentTime, playing: ctx.player.playing });
 }
 
-/**
- * 启动附属窗口桥接。**幂等**，返回停止函数。
- *
- * 由 PlayerView.vue 在挂载时调用（那是本批次唯一能新增 UI 的地方）。
- * 若将来要在应用启动时就生效（比如"记住上次开着桌面歌词"），
- * 协调者在 App.vue 里加一行 startDesktopLyricBridge() 即可，本函数不依赖 setup 上下文。
- */
 export function startDesktopLyricBridge(): () => void {
   if (bridgeStarted) return () => undefined;
   const api = attachApi();
@@ -291,8 +303,8 @@ export function startDesktopLyricBridge(): () => void {
   /** 副歌：把当前歌曲/歌词整包推给两个附属窗口 */
   bridgeCtx = { player, lyrics };
 
-  const pushTrack = pushLyricState;
-  const pushMini = pushMiniState;
+  const settings = useSettingsStore();
+  let miniOpen = false;
 
   function runCommand(command: string): void {
     if (command === 'toggle') void player.toggle();
@@ -302,50 +314,27 @@ export function startDesktopLyricBridge(): () => void {
     else if (command === 'offset+') lyrics.nudgeOffset(0.5);
   }
 
-  // 换歌 → 取歌词 → 整包推送（token 由 store 管，过期的不会落地）
-  const stopSongWatch = watch(
-    () => player.songKey,
-    () => {
-      void lyrics.load(player.song).then(() => {
-        pushTrack();
-        pushMini();
-      });
-    },
-    { immediate: true },
-  );
-
-  // 偏移变化 → 重推时间轴（桌面歌词窗必须跟着变，否则两个窗口对不上）
-  const stopOffsetWatch = watch(
-    () => lyrics.offset,
-    () => pushTrack(),
-  );
-
-  // 进度 tick：500ms，与 player store 的进度轮询同频
-  const timer = setInterval(() => {
-    const song = player.song;
-    if (!song) return;
-    api?.lyric?.push({ kind: 'tick', time: player.currentTime, playing: player.playing });
-    if (player.playing) pushMini();
-  }, 500);
-
-  // 三个窗口共用同一个 preload：方法一定在，但渲染层不该假设 —— 缺了就跳过，不能让挂载钩子抛。
-  const offCmd = api.lyric?.onCmd?.((command) => runCommand(command));
-  const offReady = api.lyric?.onWindowReady?.(() => pushTrack());
-  const offMiniCmd = api.mini?.onCmd?.((command) => runCommand(command));
-  // 迷你窗刚创建时会来要一次状态；不给它推，窗口里就只有"未在播放"
-  const offMiniReq = api?.win?.onMiniRequestState?.(() => {
-    pushTrack();
-    pushMini();
-  });
-
-  const disposers: Array<() => void> = [stopSongWatch, stopOffsetWatch, () => clearInterval(timer)];
-  if (offCmd) disposers.push(offCmd);
-  if (offReady) disposers.push(offReady);
-  if (offMiniCmd) disposers.push(offMiniCmd);
-  if (offMiniReq) disposers.push(offMiniReq);
+  const disposers = [
+    watch(() => player.songKey, () => {
+      void lyrics.load(player.song);
+    }, { immediate:true }),
+    watch([() => lyrics.doc, () => lyrics.offset, () => lyrics.songKey, () => settings.settings.theme], () => {
+      if (lyrics.desktopOpen) pushLyricState();
+    }, {flush:'post'}),
+    watch([() => player.currentTime, () => player.playing, () => player.songKey, () => settings.settings.theme], () => {
+      if (lyrics.desktopOpen) api.lyric?.push({kind:'tick',time:player.currentTime,playing:player.playing});
+      if (miniOpen) pushMiniState();
+    }),
+    api.lyric?.onCmd?.(runCommand),
+    api.lyric?.onWindowReady?.(() => { lyrics.desktopOpen = true; pushLyricState(); }),
+    api.lyric?.onClosed?.(() => { lyrics.desktopOpen = false; }),
+    api.mini?.onCmd?.(runCommand),
+    api.win?.onMiniRequestState?.(() => { miniOpen = true; pushMiniState(); }),
+    api.win?.onMiniExit?.(() => { miniOpen = false; }),
+  ];
 
   return () => {
-    for (const dispose of disposers) dispose();
+    for (const dispose of disposers) dispose?.();
     bridgeStarted = false;
     bridgeCtx = null;
   };
@@ -356,6 +345,7 @@ export async function toggleDesktopLyric(): Promise<boolean> {
   const api = attachApi();
   if (!api?.lyric) return false;
   const open = await api.lyric.toggle().catch(() => false);
+  if (bridgeCtx) bridgeCtx.lyrics.desktopOpen = Boolean(open);
   if (open) pushLyricState();
   return Boolean(open);
 }

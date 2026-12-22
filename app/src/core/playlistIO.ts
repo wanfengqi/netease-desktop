@@ -1,10 +1,6 @@
 /**
  * 歌单导入导出（S6）—— 纯逻辑层：不碰 DOM、不碰 IPC、不碰剪贴板。
  *
- * 为什么单独成层：原生文件对话框需要新 IPC（dialog.showSaveDialog / showOpenDialog），
- * 而 electron/ 归 S4 那一路，本阶段不能碰。所以先把"格式 / 校验 / 残缺提示"钉死在纯函数里，
- * UI 先用剪贴板过渡；将来换成文件对话框时，这一层**一行都不用改**。
- *
  * 文件格式（version 1）：
  * {
  *   "kind": "netease-desktop/playlist",   // 防"导错文件"
@@ -26,7 +22,7 @@ import type { Song, SongSource } from '../data/normalize';
 export const PLAYLIST_FILE_KIND = 'netease-desktop/playlist';
 export const PLAYLIST_FILE_VERSION = 1;
 
-const KNOWN_SOURCES: readonly SongSource[] = ['netease', 'migu'];
+const KNOWN_SOURCES: readonly SongSource[] = ['netease', 'migu', 'local'];
 
 /** 导出文件里的单首歌：既有跨源身份 key，也有展示字段（换机器也能直接还原） */
 export interface ExportedSong {
@@ -36,6 +32,7 @@ export interface ExportedSong {
   name: string;
   artistText: string;
   album: string;
+  picUrl?: string;
   duration: number;
   vip?: boolean;
   contentId?: string;
@@ -60,12 +57,13 @@ export interface PlaylistExportInput {
   description?: string;
   cover?: string;
   songs: readonly Song[];
+  includeLocal?: boolean;
 }
 
 export interface ExportResult {
   json: string;
   file: PlaylistFile;
-  /** 没有身份键（缺 id）或重复而被丢弃的条目数 */
+  /** 未选择的本地歌曲、缺 id 或重复的条目数 */
   skipped: number;
 }
 
@@ -103,6 +101,11 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function image(value: unknown): string {
+  const src = asString(value);
+  return /^(?:https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(src) ? src : '';
+}
+
 function asId(value: unknown): string | number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -134,6 +137,7 @@ export function toExportedSong(song: Song): ExportedSong {
     album: song.album?.name ?? '',
     duration: Number.isFinite(song.duration) ? song.duration : 0,
   };
+  if (song.source !== 'local' && image(song.album?.picUrl)) out.picUrl = song.album.picUrl;
   if (song.vip) out.vip = true;
   if (song.contentId) out.contentId = song.contentId;
   if (song.copyrightId) out.copyrightId = song.copyrightId;
@@ -151,7 +155,7 @@ export function exportPlaylist(input: PlaylistExportInput, now: number = Date.no
   let skipped = 0;
   for (const song of input.songs) {
     const k = songKey(song);
-    if (!k || seen.has(k)) {
+    if (!k || seen.has(k) || (song.source === 'local' && !input.includeLocal)) {
       skipped += 1;
       continue;
     }
@@ -164,7 +168,7 @@ export function exportPlaylist(input: PlaylistExportInput, now: number = Date.no
     exportedAt: now,
     name: input.name.trim() || '(未命名歌单)',
     description: input.description ?? '',
-    cover: input.cover ?? '',
+    cover: image(input.cover),
     count: songs.length,
     songs,
   };
@@ -195,14 +199,14 @@ function songFromRecord(
     issues.push({
       level: 'warning',
       code: 'song-unknown-source',
-      message: where + '的音源无法识别（只支持 netease / migu），已跳过',
+      message: where + '的音源无法识别（仅支持网易云、咪咕和本地音乐），已跳过',
       path,
     });
     return null;
   }
 
   const id = asId(raw.id) ?? keyInfo?.id ?? null;
-  if (id === null) {
+  if (id === null || (source === 'local' && typeof id !== 'string')) {
     issues.push({
       level: 'warning',
       code: 'song-missing-id',
@@ -244,7 +248,7 @@ function songFromRecord(
 
   const albumField = raw.album;
   const albumName = isRecord(albumField) ? asString(albumField.name) : asString(albumField);
-  const picUrl = isRecord(albumField) ? asString(albumField.picUrl) : '';
+  const picUrl = image(isRecord(albumField) ? albumField.picUrl : raw.picUrl);
   const duration = typeof raw.duration === 'number' && Number.isFinite(raw.duration) ? raw.duration : 0;
 
   const song: Song = {
@@ -257,6 +261,7 @@ function songFromRecord(
     duration,
     vip: raw.vip === true,
   };
+  if (source === 'local') song.localPath = String(id);
   const contentId = asString(raw.contentId);
   const copyrightId = asString(raw.copyrightId);
   const resourceType = asString(raw.resourceType);
@@ -382,6 +387,11 @@ export function importPlaylistJSON(text: string): ImportResult {
     songs.push(song);
   }
 
+  const localCount = songs.filter(s => s.source === 'local').length;
+  if (localCount) issues.push({
+    level:'warning', code:'local-files',
+    message: localCount + ' 首本地歌曲只记录了路径。请确认对应目录已加入本地音乐并完成扫描。',
+  });
   if (rawSongs.length > 0 && songs.length === 0) {
     issues.push({
       level: 'error',
@@ -404,7 +414,7 @@ export function importPlaylistJSON(text: string): ImportResult {
     playlist: {
       name: name === '' ? '(未命名歌单)' : name,
       description: asString(parsed.description),
-      cover: asString(parsed.cover),
+      cover: image(parsed.cover),
       songs,
     },
     issues,

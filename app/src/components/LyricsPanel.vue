@@ -10,7 +10,7 @@
  *
  * 点击某行 → 跳到该行（emit seek），目标时间由父组件按偏移折算。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 
 const props = withDefaults(
@@ -19,6 +19,7 @@ const props = withDefaults(
     lines: readonly { time: number; text: string }[];
     /** 当前高亮行下标；-1 表示还没到第一句 */
     activeIndex: number;
+    translations?: readonly string[];
     /** 无时间轴但有纯文本时显示的内容 */
     plainText?: string;
     loading?: boolean;
@@ -38,29 +39,39 @@ const scrollerRef = ref<HTMLDivElement | null>(null);
 const hasLines = computed(() => props.lines.length > 0);
 const hasPlain = computed(() => !hasLines.value && props.plainText.trim() !== '');
 
-/** 滚动到当前行居中；activeIndex 为 -1 时滚回顶部 */
-async function centerOn(index: number): Promise<void> {
-  await nextTick();
-  const scroller = scrollerRef.value;
-  if (!scroller) return;
-  if (index < 0) {
-    scroller.scrollTo({ top: 0, behavior: 'smooth' });
-    return;
-  }
-  const node = scroller.querySelector<HTMLElement>('[data-line="' + index + '"]');
-  if (!node) return;
-  const target = node.offsetTop - scroller.clientHeight / 2 + node.offsetHeight / 2;
-  scroller.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+let followTimer: ReturnType<typeof setTimeout> | undefined;
+let sizeObserver: ResizeObserver | undefined;
+function center(smooth=false) {
+  const scroll = scrollerRef.value;
+  if (!scroll || followTimer) return;
+  const node = scroll.querySelector<HTMLElement>('[data-line="'+props.activeIndex+'"]');
+  const top = node ? node.offsetTop - (scroll.clientHeight - node.offsetHeight) / 2 : 0;
+  const animate = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  scroll.scrollTo({top,behavior:animate?'smooth':'instant'});
 }
-
-watch(() => props.activeIndex, (index) => void centerOn(index));
-watch(
-  () => props.lines,
-  () => void centerOn(props.activeIndex),
-);
-// 相位切换（封面 ↔ 歌词）会重新挂载本组件：挂载时也要立刻居中，
-// 否则新挂载的那一份从第一行开始，高亮行在可视区外，看起来像"没高亮"。
-onMounted(() => void centerOn(props.activeIndex));
+function browse() {
+  clearTimeout(followTimer);
+  followTimer = setTimeout(() => {followTimer=undefined;center(true)}, 3000);
+}
+function jump(index:number) {
+  clearTimeout(followTimer);
+  followTimer=undefined;
+  emit('seek',index);
+  void nextTick(()=>center(true));
+}
+watch(scrollerRef, el=>{
+  sizeObserver?.disconnect();
+  if(!el) return;
+  sizeObserver=new ResizeObserver(()=>center());
+  sizeObserver.observe(el);
+});
+watch(() => props.activeIndex, () => center(true), {flush:'post'});
+watch([() => props.lines, () => props.translations], () => {
+  clearTimeout(followTimer);
+  followTimer=undefined;
+  center();
+}, {flush:'post'});
+onBeforeUnmount(()=>{sizeObserver?.disconnect();clearTimeout(followTimer)});
 </script>
 
 <template>
@@ -68,7 +79,7 @@ onMounted(() => void centerOn(props.activeIndex));
     <!-- 加载态 -->
     <div v-if="loading" class="ly-state">
       <span class="ly-dot" />
-      <span>正在取歌词…</span>
+      <span>正在加载歌词…</span>
     </div>
 
     <!-- 纯文本歌词（无时间轴） -->
@@ -78,7 +89,7 @@ onMounted(() => void centerOn(props.activeIndex));
     </div>
 
     <!-- 有时间轴的歌词 -->
-    <div v-else-if="hasLines" ref="scrollerRef" class="ly-scroller">
+    <div v-else-if="hasLines" ref="scrollerRef" class="ly-scroller" @wheel.passive="browse" @touchmove.passive="browse">
       <div class="ly-list">
         <div class="ly-pad" />
         <button
@@ -88,9 +99,9 @@ onMounted(() => void centerOn(props.activeIndex));
           class="ly-line"
           :class="{ 'is-active': i === activeIndex, 'is-near': Math.abs(i - activeIndex) === 1 }"
           :data-line="i"
-          @click="emit('seek', i)"
+          @click="jump(i)" :aria-current="i===activeIndex?'true':undefined"
         >
-          {{ line.text }}
+          {{ line.text }}<small v-if="translations?.[i]">{{ translations[i] }}</small>
         </button>
         <div class="ly-pad" />
       </div>
@@ -103,8 +114,9 @@ onMounted(() => void centerOn(props.activeIndex));
       </div>
       <div class="ly-empty-title">暂无歌词</div>
       <div class="ly-empty-sub">
-        <template v-if="error">{{ sourceLabel }} 歌词获取失败：{{ error }}</template>
-        <template v-else>{{ sourceLabel }} 没有返回这首歌的歌词（纯音乐或接口缺数据）</template>
+        <template v-if="error">{{ sourceLabel }} 歌词暂时无法加载</template>
+        <template v-else-if="sourceLabel === '本地'">在音频旁放入同名的 .lrc 歌词文件即可同步显示</template>
+        <template v-else>{{ sourceLabel }} 暂无这首歌的歌词</template>
       </div>
     </div>
   </div>
@@ -121,84 +133,21 @@ onMounted(() => void centerOn(props.activeIndex));
 }
 
 .ly-scroller {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  /* 上下渐隐：滚动区边缘淡出，不做两块色块遮挡 */
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 14%,
-    #000 84%,
-    transparent 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 14%,
-    #000 84%,
-    transparent 100%
-  );
-  scrollbar-width: none;
+  position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;
+  mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent);
+  scrollbar-width:none;overflow-anchor:none;
 }
-
-.ly-scroller::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-}
-
-.ly-list {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 0 4px;
-}
-
-/* 上下留白 = 半个可视高度，第一句和最后一句也能滚到正中 */
-.ly-pad {
-  flex: 0 0 38%;
-  height: 38%;
-}
-
+.ly-list {height:100%;padding:0 4px}
+.ly-pad{height:calc(50% - 22px)}
 .ly-line {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color 0.18s ease, opacity 0.18s ease, transform 0.18s ease, font-size 0.18s ease;
-  opacity: 0.62;
+  display:block;width:100%;text-align:inherit;border:0;background:none;padding:10px 12px;border-radius:8px;
+  font-size:clamp(17px,min(1.7vw,2.7vh),28px);font-weight:500;line-height:1.42;color:var(--text);opacity:.62;
+  transition:color .2s,opacity .2s,transform .24s;transform-origin:var(--ly-origin,left center);overflow-wrap:anywhere;
 }
-
-.ly-line:hover {
-  color: var(--text);
-  opacity: 0.9;
-  background: var(--item-hover);
-}
-
-.ly-line.is-near {
-  opacity: 0.85;
-  color: var(--text);
-}
-
-.ly-line.is-active {
-  color: var(--accent);
-  opacity: 1;
-  font-size: 19px;
-  font-weight: 700;
-  transform: scale(1.02);
-  transform-origin: left center;
-  background: var(--accent-dim);
-}
-
+.ly-line small{display:block;font-size:.76em;margin-top:4px;opacity:.84;font-weight:400}
+.ly-line:hover{background:var(--item-hover);opacity:1}
+.ly-line.is-near{opacity:.83}
+.ly-line.is-active{color:var(--text-strong);opacity:1;font-weight:700;transform:scale(1.045);width:95.5%}
 .ly-state {
   flex: 1;
   min-height: 0;

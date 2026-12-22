@@ -16,7 +16,7 @@ const MIGU_METHODS = [
   'getUrlH5V24', 'getLyric',
   'getSingerSong', 'getSingerAlbum', 'getAlbumSong', 'getPlaylistSong',
   'getSongInfo', 'getAlbumInfo',
-  'getTodayRecommend', 'getRankIndex', 'getRecommendPlaylist', 'getNewSongList',
+  'getTodayRecommend', 'getRankInfo', 'getRankIndex', 'getRecommendPlaylist', 'getNewSongList',
   'getSimilarSongRecommend', 'getSearchHot',
 ];
 
@@ -28,6 +28,7 @@ for (const method of MIGU_METHODS) {
 contextBridge.exposeInMainWorld('api', {
   app: {
     versions: () => ipcRenderer.invoke('app:versions'),
+    storage: () => ipcRenderer.invoke('app:storage'),
   },
   win: {
     minimize: () => ipcRenderer.invoke('win:minimize'),
@@ -118,6 +119,7 @@ contextBridge.exposeInMainWorld('api', {
     status: () => ipcRenderer.invoke('migu:status'),
   },
   dialog: {
+    savePlaylist: (json) => ipcRenderer.invoke('dialog:savePlaylist', json),
     chooseDirectory: (title) => ipcRenderer.invoke('dialog:chooseDir', { title }),
   },
   local: {
@@ -126,7 +128,8 @@ contextBridge.exposeInMainWorld('api', {
     removeDirectory: (directory) => ipcRenderer.invoke('local:remove-directory', directory),
     scan: (options) => ipcRenderer.invoke('local:scan', options),
     cancel: () => ipcRenderer.invoke('local:cancel'),
-    mediaUrl: (localPath) => ipcRenderer.invoke('local:media-url', localPath),
+    mediaUrl: (localPath, key) => ipcRenderer.invoke('local:media-url', localPath, key),
+    lyrics: (localPath) => ipcRenderer.invoke('local:lyrics',localPath),
     onProgress: (handler) => { const listener = (_event, payload) => handler(payload); ipcRenderer.on('local:progress', listener); return () => ipcRenderer.removeListener('local:progress', listener); },
   },
   downloads: {
@@ -147,6 +150,7 @@ contextBridge.exposeInMainWorld('api', {
   config: {
     load: () => ipcRenderer.invoke('config:load'),
     save: (patch) => ipcRenderer.invoke('config:save', patch),
+    saveOnExit: (patch) => ipcRenderer.sendSync('config:exit', patch),
     migrateStatus: () => ipcRenderer.invoke('config:migrate-status'),
   },
 });

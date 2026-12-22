@@ -34,6 +34,26 @@ const B = song(456, '以父之名');
 const MIGU_A = song(123, '晴天(咪咕)', 'migu');
 
 describe('playlistIO 导出', () => {
+  it('默认不暴露磁盘路径，选择本机备份时才导出本地歌曲', () => {
+    const location = 'D:\\private\\sample.flac';
+    const local = song(location, '本地测试', 'local', { localPath:location });
+    const data = { name:'混合', songs:[A,local] };
+    const shared = exportPlaylist(data);
+    expect(shared.json).not.toContain('private');
+    expect(shared.skipped).toBe(1);
+    const restored = importPlaylistJSON(exportPlaylistJSON({...data,includeLocal:true}));
+    expect(restored.ok && restored.playlist.songs[1]).toMatchObject({source:'local',id:location,localPath:location});
+    expect(restored.issues.some(issue=>issue.code==='local-files')).toBe(true);
+  });
+
+  it('在线曲目保留专辑封面，忽略导入文件内的磁盘引用', () => {
+    const restored = importPlaylistJSON(exportPlaylistJSON({name:'封面',songs:[A]}));
+    expect(restored.ok && restored.playlist.songs[0].album.picUrl).toBe(A.album.picUrl);
+    const invalid = importPlaylistJSON(JSON.stringify({songs:[{...A,album:{picUrl:'file:///C:/secret.jpg'},localPath:'D:\\secret.mp3'}]}));
+    expect(invalid.ok && invalid.playlist.songs[0].album.picUrl).toBe('');
+    expect(invalid.ok && invalid.playlist.songs[0].localPath).toBeUndefined();
+  });
+
   it('导出文件带 kind/version/count，且 key 是 source:id', () => {
     const { file, json, skipped } = exportPlaylist({ name: '我的歌单', songs: [A, B] }, 1700000000000);
     expect(skipped).toBe(0);

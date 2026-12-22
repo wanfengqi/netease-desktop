@@ -1,18 +1,23 @@
 {
-  "name": "netease-desktop",
-  "version": "2.0.0",
-  "description": "网易云音乐简易桌面版 - 支持更换皮肤",
+  "name": "wanfeng-music",
+  "version": "3.1.0",
+  "description": "晚风音乐 · 双音源与本地音乐播放器",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
+    "build:icon": "electron scripts/build-icon.cjs --user-data-dir=.qa/icon-build",
+    "build:windows": "npm run build:renderer && node windows/build.mjs && pwsh.exe -NoProfile -File windows/compile.ps1",
     "build:dir": "npm run build:renderer && electron-builder --dir",
-    "build": "npm run build:renderer && electron-builder --win nsis",
+    "build": "npm run build:windows",
+    "build:electron": "npm run build:renderer && electron-builder --win nsis",
     "dev": "node scripts/dev.cjs",
     "dev:renderer": "vite",
     "build:renderer": "vite build",
     "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:windows": "pwsh.exe -NoProfile -File windows/test.ps1",
+    "package:windows": "pwsh.exe -NoProfile -File windows/package.ps1"
   },
   "author": "",
   "license": "MIT",
@@ -23,6 +28,7 @@
     "@vitejs/plugin-vue": "^6.0.10",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
+    "rolldown": "1.2.15",
     "typescript": "^5.9.3",
     "vite": "^8.3.5",
     "vitest": "^5.0.5",
@@ -33,16 +39,19 @@
     "qrcode": "^1.5.4",
     "migu-api-enhanced": "^2.27.5",
     "NeteaseCloudMusicApi": "^4.32.0",
-    "pinia": "^4.1.0"
+    "pinia": "^4.1.0",
+    "music-metadata": "7.14.0"
   },
   "allowScripts": {
     "electron@44.5.1": true
   },
   "build": {
-    "appId": "com.dsh.netease.desktop",
-    "productName": "网易云音乐桌面版",
+    "appId": "com.dsh.netease.tide",
+    "productName": "晚风音乐",
+    "electronLanguages": ["zh-CN", "en-US"],
+    "extraFiles": [{ "from": "assets/icon.ico", "to": "晚风音乐.ico" }],
     "directories": {
-      "output": "release"
+      "output": "release/Electron"
     },
     "files": [
       "electron/**/*",
@@ -73,10 +82,11 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": false,
-      "shortcutName": "网易云音乐桌面版"
+      "shortcutName": "晚风音乐"
     },
     "asarUnpack": [
-      "node_modules/**/*"
+      "node_modules/**/*",
+      "electron/services/neteaseApi.cjs"
     ]
   }
 }

@@ -174,6 +174,7 @@ export const useHistoryStore = defineStore('history', () => {
     if (!k) return;
     entries.value = appendHistory(entries.value, song, now);
     persist(entries.value);
+    config.update({ recent: [song, ...config.recent.filter(item => songKey(item) !== k)].slice(0, 30) });
   }
 
   /** 接上播放器：任何一首开始播就记一条（幂等，重复调用无副作用） */
@@ -182,7 +183,7 @@ export const useHistoryStore = defineStore('history', () => {
     tracking = true;
     hydrate();
     watch(
-      () => player.songKey,
+      () => player.playing && !player.loading && !player.lastError ? player.songKey : '',
       (k) => {
         if (!k || k === lastKey) return;
         lastKey = k;
@@ -194,6 +195,8 @@ export const useHistoryStore = defineStore('history', () => {
 
   function clear(): void {
     persist([]);
+    lastKey = '';
+    config.update({recent:[]});
   }
 
   /** 删单条：key + 时间戳一起定位（同一首歌在历史里可能出现多次） */
@@ -201,6 +204,7 @@ export const useHistoryStore = defineStore('history', () => {
     const next = entries.value.filter((e) => !(e.key === target.key && e.playedAt === target.playedAt));
     if (next.length === entries.value.length) return;
     persist(next);
+    if (!next.some(e => e.key === target.key)) config.update({recent:config.recent.filter(item => songKey(item) !== target.key)});
   }
 
   return { entries, count, groups, recent30, record, startTracking, clear, remove, hydrate };

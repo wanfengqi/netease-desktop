@@ -184,6 +184,48 @@ describe('netease repository: 取址与错误', () => {
     await expect(repo.songUrl(1)).resolves.toMatchObject({ url: 'https://m/x.mp3', br: 128008, auditionMs: 0 });
   });
 
+  it('songUrl：v1 风控 HTTP 400（code=-460）时自动回退旧 /song/url', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const calls: { path: string; params?: Record<string, unknown> }[] = [];
+    const repo = new NeteaseRepository({
+      bridge: {
+        request: async (path, params) => {
+          calls.push({ path, params });
+          if (path === '/song/url/v1') {
+            return { ok: false, status: 400, body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }, ms: 1 };
+          }
+          return { ok: true, status: 200, body: { code: 200, data: [{ url: 'https://m/legacy.mp3', br: 320002, code: 200 }] }, ms: 1 };
+        },
+      },
+    });
+    const result = await repo.songUrl(1, 'exhigh');
+    expect(result).toMatchObject({ url: 'https://m/legacy.mp3', br: 320002, level: 'legacy' });
+    expect(calls.map((c) => c.path)).toEqual(['/song/url/v1', '/song/url']);
+    expect(calls[0].params).toEqual({ id: 1, level: 'exhigh' });
+    expect(calls[1].params).toEqual({ id: 1, br: 320000 });
+  });
+
+  it('songUrl：v1 返回 url:null 时也会尝试旧接口', async () => {
+    const repo = new NeteaseRepository({
+      bridge: bridge({
+        '/song/url/v1': { code: 200, data: [{ id: 1, url: null, br: 0, code: 404 }] },
+        '/song/url': { code: 200, data: [{ id: 1, url: 'https://m/legacy.mp3', br: 128012, code: 200 }] },
+      }),
+    });
+    const result = await repo.songUrl(1);
+    expect(result).toMatchObject({ url: 'https://m/legacy.mp3', level: 'legacy' });
+  });
+
+  it('songUrl：v1 与旧接口都失败时抛出首个错误（保留 v1 的报错文案）', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const repo = new NeteaseRepository({
+      bridge: {
+        request: async () => ({ ok: false, status: 400, body: { code: -460, message: '检测到您的网络环境存在风险，请稍后再试' }, ms: 1 }),
+      },
+    });
+    await expect(repo.songUrl(1)).rejects.toThrow('/song/url/v1');
+  });
+
   it('业务码非 200 时抛错（HTTP 200 不等于成功）', async () => {
     const repo = new NeteaseRepository({
       bridge: bridge({ '/cloudsearch': { code: 301, msg: '需要登录' } }),

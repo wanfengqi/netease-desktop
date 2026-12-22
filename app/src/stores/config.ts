@@ -23,7 +23,8 @@ const EXTRA_QUEUE_KEY = 'queueKey';
 
 export interface ConfigApiLike {
   load(): Promise<NextConfig>;
-  save(patch: Partial<NextConfig>): Promise<NextConfig>;
+  save(patch: Partial<NextConfig>): Promise<Pick<NextConfig,'updatedAt'>>;
+  saveOnExit?(patch: Partial<NextConfig>): boolean;
 }
 
 function bridge(): ConfigApiLike | null {
@@ -41,6 +42,7 @@ export const useConfigStore = defineStore('config', () => {
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** 待写入的补丁：多次调用会合并，保证"最后一次意图"胜出 */
   let pending: Partial<NextConfig> = {};
+  let inFlight: Promise<void> | null = null;
 
   const cookie = computed(() => config.value?.cookie ?? '');
   const source = computed(() => config.value?.source ?? 'netease');
@@ -95,28 +97,41 @@ export const useConfigStore = defineStore('config', () => {
       clearTimeout(timer);
       timer = null;
     }
+    if (inFlight) await inFlight;
     const api = bridge();
+    if (!api || Object.keys(pending).length === 0) return;
     const body = pending;
     pending = {};
-    if (!api || Object.keys(body).length === 0) return;
     saving.value = true;
-    try {
-      config.value = await api.save(toPlainData(body));
-      error.value = '';
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : String(err);
-      pending = { ...body, ...pending };
-      toast.push('配置保存失败：' + error.value, 'error');
-    } finally {
-      saving.value = false;
-    }
+    inFlight = (async () => {
+      try {
+        // 磁盘回执到达时，内存中可能已有更新的音量、收藏或队列。
+        const saved = await api.save(toPlainData(body));
+        if (config.value) config.value.updatedAt = saved.updatedAt;
+        error.value = '';
+      } catch (err) {
+        error.value = err instanceof Error ? err.message : String(err);
+        pending = { ...body, ...pending };
+        toast.push('配置保存失败：' + error.value, 'error');
+      } finally {
+        saving.value = false;
+      }
+    })();
+    await inFlight;
+    inFlight = null;
   }
 
-  /** 队列 + 当前曲 key 一起写（key 放 extra，旧 schema 不用改） */
-  function saveQueue(songs: readonly Song[], currentKey: string): void {
+  function saveOnExit(): boolean {
+    if (!Object.keys(pending).length) return true;
+    const ok = bridge()?.saveOnExit?.(toPlainData(pending)) ?? false;
+    if (ok) pending = {};
+    return ok;
+  }
+
+  function saveQueue(songs: readonly Song[] | null, currentKey: string, position = 0): void {
     if (!config.value) return;
-    const extra = { ...config.value.extra, [EXTRA_QUEUE_KEY]: currentKey };
-    update({ queue: [...songs], extra });
+    const extra = { ...config.value.extra, [EXTRA_QUEUE_KEY]: currentKey, resumeTime:position };
+    update(songs ? { queue:[...songs], extra } : {extra});
   }
 
   function setSearchHistory(words: string[]): void {
@@ -169,6 +184,7 @@ export const useConfigStore = defineStore('config', () => {
     update,
     flush,
     saveQueue,
+    saveOnExit,
     setSearchHistory,
     pushSearchHistory,
     setVolume,

@@ -1,132 +1,78 @@
-# 网易云音乐桌面版 v2
+# 晚风音乐
 
-Electron 桌面播放器，**双音源（网易云 + 咪咕）+ 本地音乐库 + 离线下载**。
-本项目在 2026-10 做过一次渐进式重构：把 v1 的单文件脚本堆叠，换成
-**分层架构 + Vite + Vue 3 + Pinia + TypeScript**，并按网易云桌面端的交互补全主流功能。
-v1 源码已归档在 `legacy/src-v1/`（只读参考，不再维护）。
+Windows 3.1.0 · Android 1.1.0
 
-## 快速开始
+一款独立开发的双音源音乐播放器。可切换网易云音乐与咪咕音乐，导入本地音乐，收听已下载的歌曲，也可以在电脑与手机之间通过 JSON 文件传递歌单。
 
-```bash
-npm install
+## 下载与安装
 
-npm run dev              # Vite 渲染层（:5173）+ Electron 主进程
-npm start                # 同上
-npm run typecheck        # vue-tsc + tsc
-npm test                 # Vitest 全量（渲染层纯函数 + 主进程服务 + 打包配置）
-npm run build:renderer   # 只构建渲染层到 dist/
-npm run build:dir        # 免安装版 → release/win-unpacked/网易云音乐桌面版.exe
-npm run build            # NSIS 安装包 → release/
+| 版本 | 下载 | 适合哪种设备 |
+| --- | --- | --- |
+| Windows x64 便携版 | [下载 ZIP · 35.2 MiB](https://github.com/wanfengqi/netease-desktop/releases/download/v3.1.0/WanfengMusic-3.1.0-Windows-x64-Portable.zip) | 推荐多数电脑使用，内含 Node.js |
+| Windows x64 精简版 | [下载 ZIP · 828 KiB](https://github.com/wanfengqi/netease-desktop/releases/download/v3.1.0/WanfengMusic-3.1.0-Windows-x64-Lite.zip) | 系统默认目录已安装 Node.js 22 或更高版本 |
+| Android | [下载 APK · 231 KiB](https://github.com/wanfengqi/netease-desktop/releases/download/v3.1.0/WanfengMusic-1.1.0-Android.apk) | Android 8.0 及以上，可覆盖本项目签名的 1.0.0 |
+
+[版本说明与分平台源码](https://github.com/wanfengqi/netease-desktop/releases/tag/v3.1.0) · [SHA-256 校验清单](https://github.com/wanfengqi/netease-desktop/releases/download/v3.1.0/SHA256SUMS.txt) · [安卓使用与构建指南](android/README.md) · [安卓测试记录](android/QA.md)
+
+两种 Windows 包都需要 WebView2 和 .NET Framework 4.8。请完整解压，运行文件夹里的「晚风音乐.exe」。Windows 程序未签名。安卓安装包已签名，升级时请保留旧版数据，直接覆盖安装。
+
+本项目与两家音乐平台没有官方隶属关系。网易云可通过官方客户端扫码确认，咪咕使用公开曲库。可用歌曲、音质及下载权限取决于平台和账号。请勿在反馈中附带登录二维码、凭据或个人配置文件。
+
+## Android 1.1.0
+
+- 在发现页切换音源，浏览歌单广场、新歌、排行榜、歌手与专辑。播放页可切换黑胶和方形封面，点封面打开同步歌词。
+- 「我的 → 扫码登录」可连接网易云账号，查看会员状态与云端歌单。使用同一部手机时，可将二维码截屏后在网易云官方应用中从相册识别。
+- 从播放页下载单曲，或在歌单和榜单中批量下载。首次下载需选择保存目录。在「我的 → 下载管理」查看进度、重试和离线播放。
+
+## Windows 3.1.0
+
+Windows x64 音乐播放器，支持网易云音乐、咪咕音乐和本地曲库。界面由系统的 Microsoft Edge WebView2 渲染，桌面窗口、托盘和快捷键使用 Windows 原生控件。
+
+## 选择版本
+
+- 两种版本都需要 Windows x64、.NET Framework 4.8 和 WebView2 运行时。本次验证环境为 Windows 10 22H2、WebView2 131 和 Node.js 24。
+- 精简版适合已在系统 Program Files 下的 nodejs 目录安装 Node.js 22 或更高版本的电脑。若设备没有 Node.js 或它安装在其他位置，选用便携版。
+- 便携版随附独立 Node.js，优先使用包内的 runtime 目录。无需在机器上单独安装 Node.js。
+
+## 启动与升级
+
+1. 先完整解压一份压缩包，双击文件夹里的「晚风音乐.exe」。请保留程序同目录的文件及子目录。
+2. 升级前先退出旧程序。首次运行会从 3.0.x 的 %APPDATA%\netease-desktop-tide 目录读取队列、进度、歌单、收藏、主题、曲库索引及下载记录。已有歌曲继续使用原路径，旧配置保持原样。两个版本后续各自保存。
+3. 3.1 的精简版与便携版共用 %APPDATA%\WanfengMusic 中的设置。旧版登录凭据不随配置迁移，请在「设置 → 常规」重新扫码。请勿分享个人设置目录。网页临时数据位于 %LOCALAPPDATA%\WanfengMusic\WebView。
+4. 如需退回旧版，请退出新版后打开原来的 3.0.1。新版里新增的歌单可以先导出为 JSON。
+5. 程序未签名，不会设置开机启动。重启后手动点播放继续收听。歌曲最后两秒内的进度按从头播放处理。
+
+## 常用操作
+
+- 顶部可以切换网易云与咪咕。按 Ctrl + K 或 Ctrl + F 搜索，再按歌曲、歌手、专辑、歌单筛选。音源返回的曲目、可播时长和音质受服务状态、地区、版权与账号权限影响。
+- 左下角点歌曲封面进入播放页。点歌词可跳转，点封面展开歌词，点时间调整可校准同步。右下角可进入迷你模式或管理播放队列。
+- 播放栏的「词」可开关桌面歌词。锁定后，可从系统托盘右键菜单选择「桌面歌词 / 解锁」。默认 Ctrl + Alt + L 被占用时，可以在「设置 → 快捷键」填写 Ctrl + Alt + Shift + L，再点「应用」并查看状态。
+- 空格切换播放和暂停，左右方向键快退或快进 5 秒，Ctrl 加左右方向键切歌，Ctrl 加上下方向键调音量，Esc 收起弹窗或返回。焦点位于输入框时，按键优先用于输入。
+- 右上角的月亮图标可设定 15、30 或 60 分钟后暂停。设置中的「播放与音质」可控制最小化后是否继续播放。切换到迷你窗时仍会播放。
+- 常规设置可选六套主题、自定颜色或从当前封面取色。首页和播放页跟随真实专辑封面，无封面时显示唱片。线上歌单封面由音乐平台提供。
+- 「设置 → 均衡器」提供十段调节和预设。开启后从下一首条件允许的网易云在线歌曲开始处理，咪咕与本地音频保持原声。
+
+## 曲库、歌单和下载
+
+- 在「本地音乐」添加文件夹。扫描读取标签和内嵌封面，不会复制音乐。为同一歌曲放置同名 .lrc 文件即可载入歌词，例如「海风.flac」和「海风.lrc」。文件变化后重新扫描会复用未改动的记录。暂时断开的磁盘会保留索引。
+- 右键歌曲或点更多按钮可添加到歌单。歌单内可拖动排序，也可聚焦拖动手柄后按 Alt 加上下方向键。长列表按可见区域显示。咪咕歌单分批加载，尚未加载完时可先播放已加载的歌曲。
+- 从「创建的歌单」导入 JSON 或粘贴文本。导出默认跳过本地歌曲以隐藏磁盘路径。勾选本机备份后才会包含路径，文件仍然只保存曲目信息，不包含音频。还原前请把对应目录加入曲库并扫描。单个歌单文件上限为 16 MB。
+- 仅下载你有权保存的歌曲。已下载歌曲优先离线播放。仅提供试听的曲目会跳过。选择「移除记录」将保留文件，选择「删除文件」则要确认并移入回收站。旧版记录若缺少校验信息，新版会拒绝代删，请自行核对文件。
+
+## 源码复现
+
+用 Windows x64、Node.js 24、npm、PowerShell 7、.NET SDK 7 或更高版本构建。首次构建从 NuGet 获取指定版本的 WebView2 SDK 并核对 SHA-256。复用系统 .NET Framework 4.8，构建无需下载 Electron 可执行文件。重新构建前请退出正在使用本目录的播放器。
+
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run typecheck
+npm.cmd run build
+npm.cmd test
+npm.cmd run test:windows
+npm.cmd run package:windows
 ```
 
-> Windows 上统一用 `npm.cmd`（PowerShell 执行策略会拦 `npm.ps1`）。
-> 重打包前必须杀掉正在运行的 electron / 打包版进程，否则 `dxcompiler.dll` 被占用会报 `EPERM`。
-
-## 架构分层
-
-```
-app/                     渲染层（Vue 3 + Pinia，Vite 多入口：index / lyric / mini）
-  src/core/              纯逻辑，不依赖 Vue、不依赖 DOM —— 可直接单测
-    audio.ts             AudioEngine：注入 AudioElementLike，只管加载/播放/暂停/seek
-    playmode.ts          播放模式的纯计算（list / one / shuffle / order）
-    player.ts            Player：队列状态机 + URL 竞态守卫 + 历史栈 + 持久化快照
-    settings.ts          配置迁移（v1 → v2 schema）与读写归一
-    themes.ts            主题令牌（CSS 变量），新增主题不改样式
-    equalizer.ts         10 段 BiquadFilter 的纯计算与预设
-    mediaSession.ts      SMTC 适配
-    lyric.ts / track.ts / queue.ts / preload.ts
-  src/data/              网络与音源
-    transport.ts         超时 / 重试 / 退避 / 业务码校验
-    normalize.ts         跨音源统一歌曲对象，身份键 Norm.key = source:id
-    netease.ts / migu.ts / search.ts / playlist.ts / lyric.ts / user.ts
-    quality.ts / comments.ts / source.ts   （source.ts 负责"本地文件优先"选路）
-    repository.ts        仓储层：字段瘦身在这里做，不在主进程做
-  src/stores/            Pinia：player / favorites / playlists / history / search /
-                         config / local / downloads / settings / account / comments /
-                         lyrics / navigation / toast
-  src/views/             首页 / 发现 / 搜索 / 我的音乐 / 本地音乐 / 下载管理 / 设置
-  src/components/        标题栏 / 播放条 / 歌曲行 / 队列 / 评论面板 / 下载操作 …
-
-electron/                主进程（CommonJS）
-  main.cjs               窗口、生命周期、配置迁移入口
-  preload.cjs            contextBridge 白名单（渲染层唯一入口）
-  ipc/                   按域拆分：index / s7 / lyric / migu / mini / netease
-  services/              neteaseApi（子进程）· miguApi（ESM）· localLibrary · downloads · localMedia
-  windows/               lyricWin · miniMode
-  shortcuts.cjs / tray.cjs / singleInstance.cjs / themeBg.cjs
-
-legacy/src-v1/           v1 归档（main.js / preload.js / renderer/*），不参与构建
-docs/                    改造计划、音源调研、各阶段验收、截图
-```
-
-IPC 域：`app:*` `win:*` `netease:*` `migu:*` `config:*` `lyric:*` `mini:*`
-`dialog:chooseDir` `local:*` `downloads:*` `shortcuts:*` `tray:*`。
-
-### 关键设计
-
-- **播放内核可测**：`AudioEngine` 接收注入的 `AudioElementLike`，单测用假元素即可，真实
-  `<audio>` 只在 `App.vue` 挂载。URL 竞态用自增 token + `isCurrent(token)` 守卫，切歌慢响应不会覆盖新歌。
-- **跨音源身份只有一个键**：`Norm.key(song) = source:id`。收藏去重、队列高亮、历史定位、
-  下载记录全部用它，不存在"按 id 单键比较"的第二套口径。
-- **本地优先选路**：`data/source.ts` 的 `resolveSongUrl()` 先看 `song.localPath` 与下载完成记录，
-  命中就走 `local-media://`（自定义协议，只服务已登记文件），否则才请求在线直链。
-  离线可用是结构性的，不是 UI 层的判断。
-- **持久化只有一条路径**：`stores/config.ts` 单一 400ms 防抖 flush，写 IPC 前把 Vue 响应式对象
-  **深转纯数据**（响应式代理不可结构化克隆，直接过 IPC 会 `TypeError: An object could not be cloned`）；
-  失败弹提示并保留 pending 供下次合并。
-- **字段瘦身在仓储层**：主进程不再做 `slimPayload`，避免"哪个进程在删字段"说不清。
-- **安全**：`contextIsolation: true` + `nodeIntegration: false` + preload 白名单 +
-  受限 `local-media` 协议；CSP 显式声明 `media-src`（缺它会被 Chromium 判不安全而拒播）。
-
-## 功能
-
-| 分组 | 说明 |
-|---|---|
-| 播放 | 播放/暂停、上下首、进度拖动、缓冲显示、音量与静音、四种播放模式、队列（拖拽排序/移除/清空）、历史栈回退 |
-| 搜索 | 单曲 / 歌单 / 歌手三分栏，输入防抖 + 回车立即搜，热门搜索，搜索历史 |
-| 歌词 | 详情页（封面模糊铺底 + 当前行居中 + 点击跳转 + 时轴微调）；**桌面歌词独立窗**（可锁定鼠标穿透） |
-| 音源 | 网易云（曲库全，部分需登录/VIP）、咪咕（免登录可播）、本地文件；VIP/版权失效时给**具体原因**而不是静默失败 |
-| 收藏 / 历史 | 行内一键收藏、侧栏计数实时同步；最近播放自动去重、最新在前 |
-| 歌单 | 我的歌单、场景歌单、推荐歌单、排行榜；新建 / 重命名 / 删除；导入导出 JSON |
-| 本地音乐 | 添加目录 → 递归扫描（可取消）→ 读标签与封面；播放走本地协议，断网可播 |
-| 离线下载 | 选择目录、批量下载当前队列、`.part` 写完改名；完成后可离线播放，删除即解除登记 |
-| 音质 | 网易云 `standard/higher/exhigh/lossless`、咪咕 `PQ/HQ/SQ`（咪咕可能诚实降级，UI 显示实际档位） |
-| EQ | 10 段 BiquadFilter + 预设；**仅网易云在线流真滤波**（咪咕无 CORS 头，接 MediaElementSource 会哑音，故如实不做） |
-| 界面 | 6 套主题、迷你模式、睡眠定时、系统媒体键（SMTC）、托盘菜单、系统通知、窗口尺寸记忆 |
-| 账号 | 网易云二维码登录（cookie 持久化）；未登录时相关功能显示锁定态而不是假数据 |
-| 评论 | 歌曲评论面板：热门 / 最新双页签、点赞数、楼中楼、加载更多分页去重 |
-
-## 数据与合规
-
-- 配置与数据落在 `userData`（Windows：`%APPDATA%\netease-desktop\`）：
-  `next-config.json`（v2 schema，由 v1 `config.json` 自动迁移，旧文件不删）、
-  `next-downloads.json`（下载记录，只存本地路径与身份键，**不持久化直链与 cookie**）。
-- 离线只做"本机磁盘 + 本应用内播放"，不提供导出、分享或转存；
-  不做逆向接口调用、不绕过 DRM、不二次分发内容、不冒称官方客户端。
-
-## 已知边界
-
-- 网易云**试听片段 vs 整曲**：取址请求不带登录态时，服务端返回 `freeTrialInfo`（实测 `end=48`，单位是秒），
-  流本身就只有 48 s —— 这不是每日推荐专属，也不是缓存问题。整曲需要登录有权益的账号；
-  取到片段时播放条会显示「试听 Ns」角标，整曲不显示。详见 `docs/最终验收.md` 6.1。
-
-- 单曲级"下载"入口只在播放详情页提供，列表行右键菜单尚未接（排行榜/歌单页可"下载当前队列"）。
-- EQ 不覆盖咪咕与非网易云在线流；`hires / sky` 档位未开放。
-- 本地曲库与缓存占用显示"未提供"——没有可靠的目录配额接口，宁可不显示也不给假数字。
-- 咪咕 `getTodayRecommend` 需登录、`getSimilarSongRecommend` 返回空、`getNewSongList` 返回导航壳：
-  上游接口现状，已按失败/空态如实处理。
-
-## 开发验证
-
-```bash
-# 无头驱动打包版（隔离用户目录 + 静音 + CDP）
-./release/win-unpacked/网易云音乐桌面版.exe \
-  --remote-debugging-port=9413 \
-  --user-data-dir="$(pwd)/.s9-exe-userdata" --mute-audio
-
-CDP_PORT=9413 node tools/cdp.js list
-CDP_MATCH=桌面版 CDP_PORT=9413 node tools/cdp.js eval-file /tmp/probe.js
-CDP_MATCH=桌面版 CDP_PORT=9413 node tools/cdp.js shot docs/screenshots/xxx.png
-```
-
-音频验证一律静音，判定标准是 `paused === false && currentTime > 0`（截图证明不了出声）。
+- 默认输出为 release/3.1/Windows-x64。打包命令生成两种 Windows 压缩包及源码包。打包使用当前安装的 x64 Node.js 程序和对应版本的许可证。
+- app/src 是 Vue 界面。windows 目录包含桌面窗口、私有管道通信、系统快捷键和构建脚本。音乐接口、下载、曲库、原配置解析等逻辑复用 electron 目录里的服务。按接口白名单打包依赖，测试目录和用户配置均不进入运行包。
+- 如需隔离调试，可在启动前将 WANFENG_DATA_ROOT 设为专用测试目录。该目录下的 WanfengMusic 存放测试配置，netease-desktop-tide 可放置旧版模拟配置。请勿使用真实登录凭据做测试。
+- 原 Electron 版本仍可用 npm.cmd run build:dir 编译到 release/Electron。开发调试及重新生成图标需要 Electron 运行时。头像源文件在 assets/icon.png，执行 npm.cmd run build:icon 可以重新生成多尺寸 ICO 和应用内 PNG。

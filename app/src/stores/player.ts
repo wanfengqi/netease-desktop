@@ -20,27 +20,6 @@ import { Equalizer, type EqualizerSnapshot } from '../core/equalizer';
 import { bindMediaSession, updateMediaMetadata, updatePositionState } from '../core/mediaSession';
 import { mergeSettings } from '../core/settings';
 
-/** 把协调层快照拍平成 store 的 reactive 字段 */
-function snapshotFields(snapshot: PlayerSnapshot) {
-  return {
-    song: snapshot.song,
-    songKey: snapshot.songKey,
-    mode: snapshot.mode,
-    playing: snapshot.playing,
-    loading: snapshot.loading,
-    currentTime: snapshot.currentTime,
-    duration: snapshot.duration,
-    buffered: snapshot.buffered,
-    volume: snapshot.volume,
-    muted: snapshot.muted,
-    lastError: snapshot.lastError,
-    auditionSecs: snapshot.auditionSecs,
-    queueSongs: snapshot.queue.items.slice(),
-    queueIndex: snapshot.queue.index,
-    history: snapshot.queue.history.slice(),
-  };
-}
-
 export const usePlayerStore = defineStore('player', () => {
   const config = useConfigStore();
   const toast = useToastStore();
@@ -61,60 +40,76 @@ export const usePlayerStore = defineStore('player', () => {
   const auditionSecs = ref(0);
   const equalizerState = ref<EqualizerSnapshot>({ enabled: false, ready: false, active: false, broken: false, error: '', retryCount: 0, gains: [] });
 
-  const queueSongs = ref<Song[]>([]);
+  const queueSongs = shallowRef<readonly Song[]>([]);
   const queueIndex = ref(-1);
-  const history = ref<number[]>([]);
+  const history = shallowRef<readonly number[]>([]);
 
   /** Player 不需要深层响应式（内部全是普通字段），shallowRef 避免无谓代理开销 */
   const player = shallowRef<Player | null>(null);
   let engine: AudioEngine | null = null;
   let unsubscribe: (() => void) | null = null;
-  let progressTimer: ReturnType<typeof setInterval> | null = null;
   let equalizer: Equalizer | null = null;
   let offMedia: (() => void) | null = null;
   let offShortcuts: (() => void) | null = null;
   let lastPositionPush = 0;
   let resumeOnVisible = false;
-  const onVisibility = (): void => {
-    if (document.hidden && !mergeSettings(config.config?.extra?.settings).backgroundPlayback && playing.value) {
-      resumeOnVisible = true;
-      void toggle();
-    } else if (!document.hidden && resumeOnVisible) {
-      resumeOnVisible = false;
-      void toggle();
+  const sleepMinutes = ref(0);
+  let sleepTimer:ReturnType<typeof setTimeout>|undefined;
+  function setSleep(minutes:number):void {
+    clearTimeout(sleepTimer);
+    sleepMinutes.value=minutes;
+    if(!minutes) return;
+    const until=Date.now()+minutes*60000;
+    function check(){
+      const left=until-Date.now();
+      sleepMinutes.value=Math.max(0,Math.ceil(left/60000));
+      if(left>0) sleepTimer=setTimeout(check,Math.min(60000,left));
+      else{
+        resumeOnVisible=false;
+        player.value?.pause();
+        toast.push('定时结束，已暂停播放');
+      }
     }
-  };
-
+    check();
+  }
   const progress = computed(() => (duration.value > 0 ? currentTime.value / duration.value : 0));
-  const percentLabel = computed(() => formatTime(currentTime.value));
+  const percentLabel = computed(() => currentTime.value > 0 ? formatTime(currentTime.value) : '0:00');
   const durationLabel = computed(() => formatTime(duration.value));
   const canPlay = computed(() => song.value !== null);
 
-  function apply(snapshot: PlayerSnapshot): void {
-    const fields = snapshotFields(snapshot);
-    song.value = fields.song;
-    updateMediaMetadata(fields.song);
-    songKey.value = fields.songKey;
-    mode.value = fields.mode;
-    playing.value = fields.playing;
-    loading.value = fields.loading;
-    currentTime.value = fields.currentTime;
-    duration.value = fields.duration;
-    buffered.value = fields.buffered;
-    volume.value = fields.volume;
-    muted.value = fields.muted;
-    lastError.value = fields.lastError;
-    auditionSecs.value = fields.auditionSecs;
-    queueSongs.value = fields.queueSongs;
-    queueIndex.value = fields.queueIndex;
-    history.value = fields.history;
+  function apply(s: PlayerSnapshot): void {
+    const replaced = queueSongs.value !== s.queue.items;
+    const changed = songKey.value !== s.songKey;
+    const paused = playing.value && !s.playing && !s.loading;
+    if (changed) updateMediaMetadata(s.song);
+    song.value = s.song;
+    songKey.value = s.songKey;
+    mode.value = s.mode;
+    playing.value = s.playing;
+    loading.value = s.loading;
+    currentTime.value = s.currentTime;
+    duration.value = s.duration;
+    buffered.value = s.buffered;
+    volume.value = s.volume;
+    muted.value = s.muted;
+    lastError.value = s.lastError;
+    auditionSecs.value = s.auditionSecs;
+    queueSongs.value = s.queue.items;
+    queueIndex.value = s.queue.index;
+    history.value = s.queue.history;
+    if (s.playing && Date.now() - lastPositionPush > 1000) {
+      updatePositionState(s.duration, s.currentTime);
+      lastPositionPush = Date.now();
+    }
+    if (ready.value && (replaced || changed || paused)) persistQueue(replaced);
   }
 
   /** 把播放器里真正在用的 <audio> 元素注入引擎（全应用只此一处） */
   function attach(audio: HTMLAudioElement): void {
     if (player.value) return;
     const AudioContextCtor = (window as unknown as { AudioContext?: typeof AudioContext }).AudioContext;
-    equalizer = new Equalizer(audio, () => {
+    const filtered = new Audio();
+    equalizer = new Equalizer(filtered, () => {
       if (!AudioContextCtor) throw new Error('当前环境不支持 Web Audio');
       return new AudioContextCtor();
     });
@@ -122,10 +117,12 @@ export const usePlayerStore = defineStore('player', () => {
     engine = new AudioEngine({
       element: audio,
       initialVolume: config.volume,
-      crossOriginPolicy: (song) => {
-        equalizer?.prepare(song ?? null);
-        return equalizer?.shouldUse(song ?? null) && equalizer.snapshot.ready ? 'anonymous' : null;
+      output: (song, url) => {
+        equalizer?.prepare(url.startsWith('local-media:') ? null : song);
+        if (equalizer) equalizerState.value = equalizer.snapshot;
+        return equalizer?.snapshot.active ? filtered : audio;
       },
+      crossOriginPolicy: () => engine?.element === filtered ? 'anonymous' : null,
     });
     const instance = new Player({
       engine,
@@ -138,8 +135,8 @@ export const usePlayerStore = defineStore('player', () => {
     unsubscribe = instance.subscribe(apply);
     engine.subscribe('error', () => {
       if (!player.value || !engine) return;
-      if (equalizer?.handleMediaError(engine.snapshot.errorCode, song.value)) {
-        toast.push('均衡器异常，已回退原始播放；本次仅自动重载一次', 'warn');
+      if (engine.element === filtered && equalizer?.handleMediaError(engine.snapshot.errorCode, song.value)) {
+        toast.push('当前音源暂不支持均衡器，已切回原始播放', 'warn');
         equalizerState.value = equalizer.snapshot;
         const index = player.value.snapshot.queue.index;
         if (index >= 0) void player.value.playAt(index, { keepHistory: true });
@@ -152,14 +149,24 @@ export const usePlayerStore = defineStore('player', () => {
     restoreFromConfig(instance);
     apply(instance.snapshot);
     equalizerState.value = equalizer.snapshot;
-    const originalPrepare = equalizer.prepare.bind(equalizer);
-    equalizer.prepare = (song) => { originalPrepare(song); equalizerState.value = equalizer?.snapshot ?? equalizerState.value; };
     offMedia = bindMediaSession({
-      play: () => { void toggle(); }, pause: () => { if (playing.value) void toggle(); },
+      play: () => { if (!playing.value && !loading.value) void toggle(); }, pause: () => player.value?.pause(),
       next: () => { void next(); }, prev: () => { void prev(); }, seek: (seconds) => player.value?.seek(seconds),
     });
-    document.addEventListener('visibilitychange', onVisibility);
     offShortcuts = window.api?.system?.onCommand((command) => {
+      if (command === 'background') {
+        if ((playing.value || loading.value) && !mergeSettings(config.config?.extra?.settings).backgroundPlayback) {
+          resumeOnVisible = true;
+          instance.pause();
+        }
+        return;
+      }
+      if (command === 'foreground') {
+        if (resumeOnVisible) void instance.resume();
+        resumeOnVisible = false;
+        return;
+      }
+      if (command !== 'lyric') resumeOnVisible = false;
       if (command === 'toggle') void toggle();
       else if (command === 'next') void next();
       else if (command === 'prev') void prev();
@@ -167,14 +174,6 @@ export const usePlayerStore = defineStore('player', () => {
     }) ?? null;
     ready.value = true;
 
-    // timeupdate 之外再补一条低频轮询：Electron 里标签页不可见时 timeupdate 会变稀疏
-    progressTimer = setInterval(() => {
-      if (!player.value) return;
-      const snapshot = player.value.snapshot;
-      currentTime.value = snapshot.currentTime;
-      duration.value = snapshot.duration;
-      if (Date.now() - lastPositionPush > 1000) { updatePositionState(duration.value, currentTime.value); lastPositionPush = Date.now(); }
-    }, 500);
   }
 
   function restoreFromConfig(instance: Player): void {
@@ -183,6 +182,7 @@ export const usePlayerStore = defineStore('player', () => {
     const state: PersistedPlayerState = {
       songs,
       currentKey: config.storedQueueKey,
+      position: Number(config.config?.extra?.resumeTime) || 0,
       mode: config.playMode,
       volume: config.volume,
       muted: config.muted,
@@ -195,13 +195,11 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function playAt(index: number): Promise<void> {
     await player.value?.playAt(index);
-    persistQueue();
   }
 
   /** 播放"这批歌"里的第 index 首（搜索结果 / 歌单详情点击） */
   async function playList(list: readonly Song[], index = 0): Promise<void> {
     await player.value?.playList(list, index);
-    persistQueue();
   }
 
   async function toggle(): Promise<void> {
@@ -216,12 +214,10 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function next(auto = false): Promise<void> {
     await player.value?.next(auto);
-    persistQueue();
   }
 
   async function prev(): Promise<void> {
     await player.value?.prev();
-    persistQueue();
   }
 
   function updateEqualizer(value: unknown): void {
@@ -253,40 +249,38 @@ export const usePlayerStore = defineStore('player', () => {
 
   function addToQueue(target: Song): void {
     player.value?.addToQueue(target);
-    persistQueue();
     toast.push('已加入播放队列');
   }
 
   function insertNext(target: Song): void {
     player.value?.insertNext(target);
-    persistQueue();
     toast.push('已设为下一首播放');
   }
 
   async function removeAt(index: number): Promise<void> {
     await player.value?.removeAt(index);
-    persistQueue();
   }
 
   function clearQueue(): void {
     player.value?.clearQueue();
-    config.saveQueue([], '');
   }
 
-  /** 队列 + 当前曲 key 一起去防抖写盘 */
-  function persistQueue(): void {
-    const instance = player.value;
-    if (!instance) return;
-    const state = instance.persist();
-    config.saveQueue([...state.songs], state.currentKey);
+  function moveAt(from: number, to: number): void {
+    player.value?.moveAt(from, to);
+  }
+
+  function persistQueue(replaced = false): void {
+    if (!player.value || !ready.value) return;
+    const s = player.value.snapshot;
+    const position = s.currentTime >= 1 && s.duration - s.currentTime > 2 && !s.lastError ? s.currentTime : 0;
+    config.saveQueue(replaced ? s.queue.items : null, s.songKey, position);
   }
 
   function dispose(): void {
-    document.removeEventListener('visibilitychange', onVisibility);
+    setSleep(0);
+    resumeOnVisible = false;
     offMedia?.(); offShortcuts?.(); offMedia = null; offShortcuts = null;
     equalizer?.dispose(); equalizer = null;
-    if (progressTimer) clearInterval(progressTimer);
-    progressTimer = null;
     unsubscribe?.();
     unsubscribe = null;
     player.value?.dispose();
@@ -311,6 +305,8 @@ export const usePlayerStore = defineStore('player', () => {
     auditionSecs,
     equalizerState,
     updateEqualizer,
+    setSleep,
+    sleepMinutes,
     queueSongs,
     queueIndex,
     history,
@@ -332,6 +328,7 @@ export const usePlayerStore = defineStore('player', () => {
     addToQueue,
     insertNext,
     removeAt,
+    moveAt,
     clearQueue,
     persistQueue,
     dispose,

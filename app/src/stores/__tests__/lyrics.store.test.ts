@@ -153,6 +153,25 @@ describe('歌词 store - 取歌词与切歌竞态', () => {
     neteaseLyric.mockRestore();
   });
 
+  it('同一时间匹配翻译，文件偏移与手动偏移同时用于定位和桌面歌词', async () => {
+    installFakeBridge();
+    const store = useLyricsStore();
+    const repo = vi.spyOn(await import('../../data/repository/index'), 'netease', 'get').mockReturnValue({
+      lyric: async () => ({lyric:'[offset:-250]\n[00:02]one\n[00:04]two',translation:'[00:04.00]二'}),
+    } as never);
+    try {
+      await store.load(song({id:12,source:'netease'}));
+      store.setOffset(0.5);
+      expect(store.translations).toEqual(['','二']);
+      expect(store.indexAt(2.24)).toBe(-1);
+      expect(store.indexAt(2.25)).toBe(0);
+      expect(store.seekTargetFor(1)).toBe(4.25);
+      expect(store.snapshot('','').lines[1].time).toBe(4.25);
+      await store.load(null);
+      expect(store.translations).toEqual([]);
+    } finally {repo.mockRestore()}
+  });
+
   it('空歌词时 isEmpty=true（组件据此显示明确空态）', async () => {
     installFakeBridge();
     const store = useLyricsStore();
@@ -289,4 +308,16 @@ describe('歌词 store - 下标与桌面快照', () => {
       }
     }
   });
+});
+it('本地音乐只请求已登记文件的同名歌词，路径不离开本机', async () => {
+  const request = vi.fn();
+  const local = {lyrics:vi.fn(async () => '[00:01.25]本地歌词')};
+  Object.assign(globalThis,{window:{api:{netease:{request},local}}});
+  const lyrics = useLyricsStore();
+  const track = { ...song({source:'netease'}), source:'local', localPath:'music.wav', id:'music.wav' } as const;
+  await lyrics.load(track);
+  expect(request).not.toHaveBeenCalled();
+  expect(local.lyrics).toHaveBeenCalledWith(track.localPath);
+  expect(lyrics.sourceLabel).toBe('本地');
+  expect(lyrics.lines).toEqual([{time:1.25,text:'本地歌词'}]);
 });

@@ -102,6 +102,9 @@ export interface MiguSongRaw {
 
 /** 咪咕歌手歌曲块：x.txt/x.txt2/x.txt3/resId，没有歌手数组 */
 export interface MiguSingerSongRaw {
+  songItem?: MiguSongRaw;
+  songData?: string;
+  copyrightId?: string;
   resId?: string;
   txt?: string;
   txt2?: string;

@@ -1,18 +1,9 @@
 <script setup lang="ts">
-/**
- * 歌单导入 / 导出面板（S6）—— 走剪贴板，不走原生文件对话框。
- *
- * 为什么是剪贴板：原生 showSaveDialog / showOpenDialog 需要新的 IPC，
- * 而 electron/ 归 S4 那一路，本阶段不能碰。格式与校验都在 core/playlistIO.ts 里，
- * 将来接上文件对话框时，这里只要把 textarea 换成文件读写即可，格式层一行不改。
- *
- * 失败与残缺**必须逐条列出**（不是一句"导入失败"）：用户要能知道是哪一首坏了。
- */
 import { computed, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import type { Song } from '../data/normalize';
 import {
-  exportPlaylistJSON,
+  exportPlaylist,
   importPlaylistJSON,
   summarizeImport,
   type ImportIssue,
@@ -45,48 +36,65 @@ const emit = defineEmits<{
 const text = ref('');
 const issues = ref<ImportIssue[]>([]);
 const notice = ref('');
-/**
- * 解析成功但有待确认的提示时，**先不导入**。
- *
- * 踩到的坑：残缺数据解析成功就直接 emit 关闭面板，用户根本看不到那几条提示
- * （"第 2 首缺少 id 已跳过"），于是以为歌全都进来了。
- * 所以有 warning 时把结果挂在这里，按钮变成"确认导入 N 首"，用户看过再点。
- */
 const pending = ref<ImportedPlaylist | null>(null);
-
+const modal = ref<HTMLDialogElement>();
+const file = ref<HTMLInputElement>();
+const includeLocal = ref(false);
+const saving = ref(false);
+const localCount = computed(() => props.songs.filter(s => s.source === 'local').length);
+const exported = computed(() => exportPlaylist({
+  name: props.playlistName,
+  description: props.playlistDescription,
+  cover: props.playlistCover,
+  songs: props.songs,
+  includeLocal: includeLocal.value,
+}));
 const textSummary = computed(() => {
-  if (props.mode === 'export') {
-    return '已生成 ' + String(props.songs.length) + ' 首的 JSON（重复或缺 id 的歌不会导出）';
-  }
-  return '把导出的 JSON 粘到下面';
+  if (props.mode === 'import') return '选择歌单文件或粘贴 JSON，确认后导入。';
+  const {file,skipped} = exported.value;
+  return '将导出 ' + file.count + ' 首' + (skipped ? '，跳过 ' + skipped + ' 首' : '') + '。只保存歌曲信息，不含音频。';
 });
+const emptyExport = computed(() => props.songs.length > 0 && !exported.value.file.count);
+watch(modal, el => el?.showModal());
+watch(() => props.open, () => {
+  includeLocal.value = false;
+  text.value = '';
+  issues.value = [];
+  notice.value = '';
+  pending.value = null;
+}, {immediate:true});
+watch([text,includeLocal], () => {
+  issues.value = [];
+  notice.value = '';
+  pending.value = null;
+}, {flush:'sync'});
 
-watch(
-  () => props.open,
-  (open) => {
-    if (!open) return;
-    issues.value = [];
-    notice.value = '';
-    pending.value = null;
-    text.value = props.mode === 'export'
-      ? exportPlaylistJSON({
-        name: props.playlistName,
-        description: props.playlistDescription,
-        cover: props.playlistCover,
-        songs: props.songs,
-      })
-      : '';
-  },
-  { immediate: true },
-);
+async function loadFile(event:Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const selected = input.files?.[0];
+  if (!selected) return;
+  input.value = '';
+  text.value = '';
+  if (selected.size > 16 * 1024 * 1024) {
+    notice.value = '文件超过 16 MB，请拆分为较小的歌单';
+    return;
+  }
+  try {
+    text.value = await selected.text();
+    notice.value = '已读取 ' + selected.name;
+  } catch {
+    notice.value = '无法读取歌单，请检查文件是否可用';
+  }
+}
 
 async function copyToClipboard(): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text.value);
-    notice.value = '已复制到剪贴板（' + String(text.value.length) + ' 字符）';
-  } catch (err) {
-    // 剪贴板被浏览器策略拒绝时退回"手动全选"——不能让用户无路可走
-    notice.value = '复制失败（' + (err instanceof Error ? err.message : String(err)) + '）：请手动全选文本框内容复制';
+    const json=exported.value.json;
+    await navigator.clipboard.writeText(json);
+    notice.value = '已复制到剪贴板（' + String(json.length) + ' 字符）';
+  } catch {
+    text.value = exported.value.json;
+    notice.value = '复制失败，请手动全选文本框内容复制';
   }
 }
 
@@ -123,31 +131,45 @@ function parse(): void {
 }
 
 /** 用户看过提示后的二次确认 */
-function confirmPending(): void {
+async function confirmPending() {
   const target = pending.value;
   if (!target) return;
+  if (target.songs.some(s=>s.source==='local')) {
+    try {
+      const state=await window.api.local.state();
+      if (pending.value!==target || !props.open) return;
+      if (!state.ok) throw Error();
+      const library=new Map(state.songs.map(song=>[song.id,song]));
+      target.songs=target.songs.map(s=>s.source==='local' ? library.get(s.id) ?? s : s);
+    } catch {
+      notice.value='无法读取本地曲库，请稍后重试';
+      return;
+    }
+  }
   pending.value = null;
   emit('imported', target);
 }
 
-function download(): void {
-  // 兜底通道：Blob 下载不需要任何 IPC，浏览器能力就够
-  const blob = new Blob([text.value], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = (props.playlistName || 'playlist') + '.json';
-  a.click();
-  URL.revokeObjectURL(url);
-  notice.value = '已通过浏览器下载保存（' + String(text.value.length) + ' 字符）';
+async function download() {
+  saving.value = true;
+  notice.value = '';
+  try {
+    const result = await window.api.dialog.savePlaylist(exported.value.json);
+    if (!result.ok) throw Error(result.error || '无法写入文件');
+    if (!result.canceled) notice.value = '已保存歌单文件';
+  } catch (err) {
+    notice.value = '保存失败，请检查路径和权限。' + (err instanceof Error ? err.message : '');
+  } finally {
+    saving.value = false;
+  }
 }
 </script>
 
 <template>
-  <div v-if="open" class="mask" @click.self="emit('close')">
-    <div class="panel" role="dialog" aria-modal="true" data-testid="io-panel">
+  <dialog v-if="open" ref="modal" class="mask" aria-labelledby="io-title" @cancel.prevent="emit('close')" @click.self="emit('close')">
+    <div class="panel" data-testid="io-panel">
       <header class="io-head">
-        <h3 class="io-title">{{ mode === 'export' ? '导出歌单' : '导入歌单' }} · {{ playlistName || '(未命名)' }}</h3>
+        <h3 class="io-title" id="io-title">{{ mode === 'export' ? '导出歌单 · ' + playlistName : '导入歌单' }}</h3>
         <button type="button" class="io-close" title="关闭" @click="emit('close')">
           <Icon name="close" :size="14" />
         </button>
@@ -155,17 +177,26 @@ function download(): void {
 
       <p class="io-hint">{{ textSummary }}</p>
 
+      <label v-if="mode==='export' && localCount" class="local">
+        <input type="checkbox" v-model="includeLocal">
+        备份 {{ localCount }} 首本地歌曲的完整路径，仅建议在本机使用
+      </label>
       <div class="io-actions">
+        <button v-if="mode==='export'" type="button" class="io-btn io-btn-accent" :disabled="emptyExport||saving" @click="download">另存为 .json</button>
+        <template v-else>
+          <input ref="file" hidden type="file" accept=".json,application/json" @change="loadFile"/>
+          <button class="io-btn" @click="file?.click()">选择文件</button>
+        </template>
         <button
           v-if="mode === 'export'"
           type="button"
           class="io-btn"
+          :disabled="emptyExport"
           data-testid="io-copy"
           @click="copyToClipboard"
         >
           复制到剪贴板
         </button>
-        <button v-if="mode === 'export'" type="button" class="io-btn" @click="download">另存为 .json</button>
         <button
           v-if="mode === 'import'"
           type="button"
@@ -196,6 +227,8 @@ function download(): void {
       </div>
 
       <textarea
+        v-if="mode==='import'||text"
+        aria-label="歌单 JSON"
         v-model="text"
         class="io-text"
         data-testid="io-text"
@@ -204,7 +237,7 @@ function download(): void {
         placeholder="{ &quot;kind&quot;: &quot;netease-desktop/playlist&quot;, ... }"
       />
 
-      <p v-if="notice" class="io-notice" data-testid="io-notice">{{ notice }}</p>
+      <p v-if="notice" role="status" class="io-notice" data-testid="io-notice">{{ notice }}</p>
 
       <ul v-if="issues.length > 0" class="io-issues" data-testid="io-issues">
         <li
@@ -218,11 +251,16 @@ function download(): void {
         </li>
       </ul>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
+.local{display:flex;align-items:center;gap:7px;margin:0 0 16px;font-size:13px}
+.local input{accent-color:var(--accent)}
+.mask::backdrop{background:transparent}
 .mask {
+  max-height:none;max-width:none;height:100vh;width:100vw;
+  color:inherit;margin:0;padding:0;border:0;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
@@ -235,10 +273,11 @@ function download(): void {
 .panel {
   width: 620px;
   max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 120px);
+  max-height: calc(100vh - 48px);
+  overflow-y:auto;
   display: flex;
   flex-direction: column;
-  padding: 16px 18px 14px;
+  padding: 23px 24px 17px;
   border-radius: var(--radius);
   background: var(--panel-bg);
   border: 1px solid var(--app-border);
@@ -284,7 +323,7 @@ function download(): void {
 
 .io-hint {
   margin: 8px 0 10px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -295,7 +334,7 @@ function download(): void {
 }
 
 .io-btn {
-  height: 28px;
+  height: 32px;
   padding: 0 14px;
   border: 0;
   border-radius: 14px;
@@ -306,6 +345,7 @@ function download(): void {
   cursor: pointer;
 }
 
+.io-btn:disabled{opacity:.45;cursor:default}
 .io-btn:hover {
   background: var(--item-hover);
   color: var(--text-strong);
@@ -323,14 +363,14 @@ function download(): void {
 
 .io-text {
   flex: 1;
-  min-height: 180px;
+  min-height: 135px;
   padding: 10px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
   background: var(--app-bg);
   color: var(--text);
   font-family: Consolas, 'Courier New', monospace;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.6;
   resize: vertical;
   outline: none;
@@ -343,7 +383,7 @@ function download(): void {
 
 .io-notice {
   margin: 10px 0 0;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -362,7 +402,7 @@ function download(): void {
   display: flex;
   gap: 7px;
   align-items: flex-start;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.6;
 }
 

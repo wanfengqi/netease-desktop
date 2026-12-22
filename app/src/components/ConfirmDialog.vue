@@ -5,10 +5,10 @@
  * 不用 window.confirm：Electron 的无边框窗口里原生对话框样式与主题割裂，
  * 而且原生 confirm 无法截图证明"确认框确实存在"（本阶段验收要求截图）。
  */
-import { onBeforeUnmount, onMounted } from 'vue';
+import { ref, watch } from 'vue';
 import Icon from './Icon.vue';
 
-const props = withDefaults(
+withDefaults(
   defineProps<{
     open: boolean;
     title: string;
@@ -27,19 +27,13 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-function onKey(event: KeyboardEvent): void {
-  if (!props.open) return;
-  if (event.key === 'Escape') emit('cancel');
-  if (event.key === 'Enter') emit('confirm');
-}
-
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+const modal=ref<HTMLDialogElement>();
+watch(modal, el=>el?.showModal());
 </script>
 
 <template>
-  <div v-if="open" class="mask" @click.self="emit('cancel')">
-    <div class="dialog" role="alertdialog" aria-modal="true" data-testid="confirm-dialog">
+  <dialog v-if="open" ref="modal" class="mask" :aria-label="title" @cancel.prevent="emit('cancel')" @click.self="emit('cancel')">
+    <div class="dialog" data-testid="confirm-dialog">
       <div class="dlg-head">
         <span class="dlg-icon" :class="{ 'is-danger': danger }">
           <Icon name="more" :size="16" />
@@ -48,7 +42,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       </div>
       <p class="dlg-msg">{{ message }}</p>
       <div class="dlg-actions">
-        <button type="button" class="btn btn-ghost" data-testid="confirm-cancel" @click="emit('cancel')">
+        <button type="button" class="btn btn-ghost" autofocus data-testid="confirm-cancel" @click="emit('cancel')">
           {{ cancelText }}
         </button>
         <button
@@ -62,11 +56,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
+.mask::backdrop{background:transparent}
 .mask {
+  max-height:none;max-width:none;height:100vh;width:100vw;
+  color:inherit;margin:0;padding:0;border:0;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
@@ -77,6 +74,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 
 .dialog {
+  max-height:calc(100vh - 38px);overflow:auto;
   width: 380px;
   max-width: calc(100vw - 48px);
   padding: 18px 20px 16px;
@@ -109,6 +107,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 
 .dlg-msg {
+  overflow-wrap:anywhere;
   margin: 10px 0 16px;
   font-size: 12px;
   line-height: 1.7;

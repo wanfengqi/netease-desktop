@@ -1,23 +1,10 @@
-/**
- * 桌面歌词窗口（S4）。
- *
- * 参考旧版 src/main.js:createLyricWindow + src/renderer/lyric.html（只读参考，未改旧文件）。
- * 与旧版的差异（都是旧版踩过的坑）：
- *  1. 主窗口关闭/退出时**主动**销毁歌词窗 —— 旧版没有这条，主窗关掉后歌词窗会变成孤儿窗口，
- *     任务栏里看不见、也没有入口能关掉它。
- *  2. skipTaskbar: true 保证歌词窗不占任务栏（旧版已设，这里显式写清理由）。
- *  3. 锁定用 setIgnoreMouseEvents(true, { forward: true })，并额外注册一个全局快捷键
- *     Cmd/Ctrl+Alt+L 解锁 —— 鼠标穿透之后窗口自己收不到点击，没有这条路就永久锁死（旧版的缺陷）。
- */
+/** 置顶歌词窗口。锁定时由应用统一注册的歌词快捷键解锁。 */
 'use strict';
 
 const path = require('node:path');
-const { BrowserWindow, globalShortcut } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const registry = require('../windows/registry.cjs');
 
-const LOCK_SHORTCUT = 'CommandOrControl+Alt+L';
-
-let lyricWin = null;
 let locked = false;
 let devServerUrl = '';
 let preloadPath = '';
@@ -51,13 +38,7 @@ function applyLock(next) {
     // forward: true —— 锁定后仍把鼠标移动事件转发给窗口，工具栏才能浮出来（只是收不到点击）
     win.setIgnoreMouseEvents(locked, { forward: true });
   }
-  if (locked) {
-    if (!globalShortcut.isRegistered(LOCK_SHORTCUT)) {
-      globalShortcut.register(LOCK_SHORTCUT, () => applyLock(false));
-    }
-  } else {
-    globalShortcut.unregister(LOCK_SHORTCUT);
-  }
+  win?.webContents.send('lyric:locked', locked);
   return locked;
 }
 
@@ -69,6 +50,8 @@ function createLyricWindow(mainWin) {
   }
 
   const win = new BrowserWindow({
+    title: app.name + ' · 桌面歌词',
+    icon: path.join(__dirname, '..', '..', 'assets', 'icon.ico'),
     width: 820,
     height: 150,
     minWidth: 320,
@@ -86,7 +69,7 @@ function createLyricWindow(mainWin) {
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       // 歌词要跟着 500ms 一次的进度更新，被遮挡时不能降频
       backgroundThrottling: false,
     },
@@ -105,12 +88,7 @@ function createLyricWindow(mainWin) {
 
   win.once('ready-to-show', () => {
     win.show();
-    // 主窗口关闭后歌词窗不许活下来（见文件头第 1 条）
-    const main = registry.getMain();
-    if (main) {
-      main.once('closed', () => destroyLyricWindow());
-    }
-    main?.webContents.send('lyric:window-ready');
+    registry.getMain()?.webContents.send('lyric:window-ready');
   });
 
   win.on('closed', () => {
@@ -121,7 +99,6 @@ function createLyricWindow(mainWin) {
   });
 
   registry.setLyric(win);
-  lyricWin = win;
   return win;
 }
 
@@ -154,10 +131,6 @@ function send(payload) {
   return true;
 }
 
-function dispose() {
-  globalShortcut.unregister(LOCK_SHORTCUT);
-}
-
 module.exports = {
   configure,
   createLyricWindow,
@@ -168,6 +141,4 @@ module.exports = {
   isLocked,
   applyLock,
   send,
-  dispose,
-  LOCK_SHORTCUT,
 };

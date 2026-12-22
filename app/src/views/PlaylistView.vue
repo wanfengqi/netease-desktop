@@ -5,34 +5,21 @@
  * 曲目在**进入视图时**才拉：搜索结果里的歌单条目只有封面与计数，
  * 提前把所有歌单的曲目都拉下来会一次性打爆接口。
  */
-import { onMounted, ref, watch } from 'vue';
+import { computed } from 'vue';
+import { useTrackPages } from './useTrackPages';
 import Cover from '../components/Cover.vue';
 import Icon from '../components/Icon.vue';
 import SongList from '../components/SongList.vue';
-import type { Song, Playlist } from '../data/normalize';
-import type { ContextMenuSelection } from '../types/ui';
+import type { Playlist } from '../data/normalize';
+import { usePlaylistsStore } from '../stores/playlists';
+import { useToastStore } from '../stores/toast';
 import { loadPlaylistTracks } from '../data/source';
 import { usePlayerStore } from '../stores/player';
 
 const props = defineProps<{ playlist: Playlist }>();
 
 const player = usePlayerStore();
-const songs = ref<Song[]>([]);
-const loading = ref(true);
-const error = ref('');
-
-async function load(): Promise<void> {
-  loading.value = true;
-  error.value = '';
-  try {
-    songs.value = await loadPlaylistTracks(props.playlist);
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err);
-    songs.value = [];
-  } finally {
-    loading.value = false;
-  }
-}
+const {songs,loading,error,load}=useTrackPages(()=>props.playlist,loadPlaylistTracks);
 
 async function play(index: number): Promise<void> {
   await player.playList(songs.value, index);
@@ -44,12 +31,14 @@ async function playAll(): Promise<void> {
   await player.playList(songs.value, 0);
 }
 
-function onContext(_payload: ContextMenuSelection): void {
-  void _payload;
+const lists=usePlaylistsStore();
+const toast=useToastStore();
+const collected=computed(()=>lists.collected.find(p=>p.source===props.playlist.source && String(p.sourceId)===String(props.playlist.id)));
+function collect(){
+  if (collected.value) {lists.uncollect(collected.value.id); toast.push('已取消收藏');}
+  else if (lists.collect({...props.playlist,count:props.playlist.count || songs.value.length})) toast.push('已收藏歌单');
 }
 
-onMounted(load);
-watch(() => props.playlist, load);
 </script>
 
 <template>
@@ -64,15 +53,19 @@ watch(() => props.playlist, load);
         <h2 class="detail-title">{{ playlist.name }}</h2>
         <div class="detail-sub">
           <span v-if="playlist.creator">创建者：{{ playlist.creator }}</span>
-          <span>{{ playlist.count }} 首</span>
+          <span v-if="playlist.count || songs.length">{{ playlist.count || songs.length }} 首</span>
           <span v-if="playlist.playCount">播放 {{ playlist.playCount }}</span>
         </div>
         <div class="detail-actions">
-          <button type="button" class="btn-primary" :disabled="loading || songs.length === 0" @click="playAll">
+          <button type="button" class="btn-primary" :disabled="songs.length === 0" @click="playAll">
             <Icon name="play" :size="14" />
-            播放全部
+            {{ loading || error ? '播放已加载' : '播放全部' }}
           </button>
-          <span class="detail-count">{{ songs.length }} 首可播</span>
+          <button class="action" @click="collect"><Icon :name="collected?'heartFilled':'heart'"/>{{collected?'已收藏':'收藏歌单'}}</button>
+          <button v-if="error" class="action" @click="load">重试</button>
+          <span v-if="loading || error || playlist.count>songs.length" class="detail-count" role="status">
+            {{ error && songs.length ? '部分曲目加载失败' : loading ? '正在加载' : '已加载' }} · {{songs.length}} 首
+          </span>
         </div>
       </div>
     </header>
@@ -82,11 +75,10 @@ watch(() => props.playlist, load);
         :songs="songs"
         :active-key="player.songKey"
         :playing="player.playing"
-        :loading="loading"
-        :error="error"
+        :loading="loading && !songs.length"
+        :error="songs.length ? '' : error"
         empty-text="这个歌单没有曲目（或接口未返回）"
         @play="play"
-        @context="onContext"
       />
     </div>
   </div>
@@ -170,7 +162,7 @@ watch(() => props.playlist, load);
 }
 
 .detail-count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 

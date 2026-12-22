@@ -8,6 +8,7 @@
 import type { Song } from '../data/normalize';
 import Icon from './Icon.vue';
 import SongRow from './SongRow.vue';
+import TrackRows from './TrackRows.vue';
 
 withDefaults(
   defineProps<{
@@ -34,7 +35,6 @@ withDefaults(
 
 const emit = defineEmits<{
   (e: 'play', index: number): void;
-  (e: 'context', payload: { song: Song; x: number; y: number }): void;
 }>();
 </script>
 
@@ -45,7 +45,7 @@ const emit = defineEmits<{
       <span class="col-cover" />
       <span class="col-main">标题</span>
       <span v-if="showAlbum" class="col-album">专辑</span>
-      <span class="col-duration">时长</span>
+      <span class="col-actions"/><span class="col-duration">时长</span>
     </header>
 
     <div v-if="loading" class="skeleton">
@@ -69,19 +69,9 @@ const emit = defineEmits<{
       <p>{{ emptyText }}</p>
     </div>
 
-    <div v-else class="rows">
-      <SongRow
-        v-for="(song, i) in songs"
-        :key="song.source + ':' + String(song.id) + '@' + i"
-        :song="song"
-        :index="i"
-        :active-key="activeKey"
-        :playing="playing"
-        :show-album="showAlbum"
-        @play="emit('play', $event)"
-        @context="emit('context', $event)"
-      />
-    </div>
+    <TrackRows v-else :songs="songs" v-slot="{song,index}">
+      <SongRow :song="song" :index="index" :active-key="activeKey" :playing="playing" :show-album="showAlbum" @play="emit('play',$event)"/>
+    </TrackRows>
   </section>
 </template>
 
@@ -93,13 +83,14 @@ const emit = defineEmits<{
 }
 
 .list-head {
+  position:sticky;top:0;z-index:2;background:var(--app-bg);
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 0 12px 8px;
   border-bottom: 1px solid var(--app-border);
   margin-bottom: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -111,7 +102,7 @@ const emit = defineEmits<{
 
 .col-cover {
   width: 36px;
-  flex: 0 0 36px;
+  flex: 0 0 39px;
 }
 
 .col-main {
@@ -125,15 +116,11 @@ const emit = defineEmits<{
 }
 
 .col-duration {
-  flex: 0 0 52px;
+  flex: 0 0 42px;
   text-align: right;
 }
 
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
+.col-actions {flex:0 0 64px}
 
 .state {
   display: flex;

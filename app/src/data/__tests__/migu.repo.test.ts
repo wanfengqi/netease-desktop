@@ -26,6 +26,7 @@ function bridge(partial: Partial<MiguBridge>): MiguBridge {
     getSongInfo: missing('getSongInfo'),
     getAlbumInfo: missing('getAlbumInfo'),
     getTodayRecommend: missing('getTodayRecommend'),
+    getRankInfo: missing('getRankInfo'),
     getRankIndex: missing('getRankIndex'),
     getRecommendPlaylist: missing('getRecommendPlaylist'),
     getNewSongList: missing('getNewSongList'),
@@ -149,6 +150,14 @@ describe('migu repository: 详情', () => {
     expect(paged.total).toBe(309);
     expect(paged.hasMore).toBe(true);
     expect(paged.items[0].duration).toBe(270000);
+  });
+
+  it('playlistSongs 根据分页位置判断末页，处理数字文本和被过滤的条目', async () => {
+    const repo = new MiguRepository({
+      bridge: bridge({getPlaylistSong: async () => ok({totalCount:'51',songList:[MIGU_SONG]})}),
+    });
+    const last = await repo.playlistSongs('225158198',{page:2,limit:50});
+    expect(last).toMatchObject({total:51,hasMore:false});
   });
 
   it('albumSongs 空列表也能正常返回（咪咕实测常返回 songList:[]）', async () => {
@@ -312,4 +321,15 @@ describe('migu repository: 错误与重试', () => {
     });
     await expect(repo.searchSongs('x')).rejects.toMatchObject({ retryable: false });
   });
+});
+
+it('咪咕榜单分页、去重，保留取播放地址所需的版权编号', async()=>{
+  const repo=new MiguRepository({bridge:bridge({getRankInfo:async (_id,page)=>ok({
+    hasNextPage:page===1,totalCount:2, contents:[{songData:JSON.stringify(MIGU_SONG)},
+      ...(page===2 ? [{resId:'2',txt:'No.2',songData:'bad',copyrightId:'copyright'}] : [])],
+  })})});
+  const result=await repo.rankSongs('1');
+  expect(result).toHaveLength(2);
+  expect(result[0]).toMatchObject({name:'晴天',duration:270000,copyrightId:MIGU_SONG.copyrightId});
+  expect(result[1]).toMatchObject({name:'No.2',copyrightId:'copyright'});
 });

@@ -21,11 +21,7 @@ const config = require('../storage/config.cjs');
 /** 每个域注册一次，重复 registerAll 会被这里挡住（热重载/多窗口安全） */
 let registered = false;
 
-function getWindow() {
-  const { BrowserWindow } = require('electron');
-  const wins = BrowserWindow.getAllWindows();
-  return wins.length > 0 ? wins[0] : null;
-}
+const { getMain: getWindow } = require('../windows/registry.cjs');
 
 function registerApp() {
   ipcMain.handle('app:versions', () => ({
@@ -86,7 +82,11 @@ function registerMigu() {
 
 function registerConfig() {
   ipcMain.handle('config:load', () => config.load());
-  ipcMain.handle('config:save', (_event, patch) => config.save(patch));
+  ipcMain.handle('config:save', (_event, patch) => ({ updatedAt: config.save(patch).updatedAt }));
+  ipcMain.on('config:exit', (event, patch) => {
+    try { config.save(patch); event.returnValue = true; }
+    catch { event.returnValue = false; }
+  });
   ipcMain.handle('config:migrate-status', () => config.migrateReport());
 }
 

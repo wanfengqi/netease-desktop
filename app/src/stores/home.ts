@@ -71,7 +71,7 @@ export interface DailyInput {
 /** 首页数据来源：默认实现打真接口，测试替换成可控假实现 */
 export interface HomeDataSource {
   recommendPlaylists(source: SongSource, limit: number): Promise<RecommendPlaylist[]>;
-  newSongs(limit: number): Promise<Song[]>;
+  newSongs(limit: number, source: SongSource): Promise<Song[]>;
   dailySongs(input: DailyInput): Promise<Song[]>;
   toplists(): Promise<ToplistItem[]>;
   miguRanks(): Promise<MiguRankGroup[]>;
@@ -89,8 +89,8 @@ export const defaultHomeSource: HomeDataSource = {
   async recommendPlaylists(source, limit) {
     return source === 'migu' ? migu.recommendPlaylists() : netease.personalized(limit);
   },
-  async newSongs(limit) {
-    return netease.personalizedNewsong(limit);
+  async newSongs(limit, source) {
+    return source === 'migu' ? migu.rankSongs('27553319', limit) : netease.personalizedNewsong(limit);
   },
   async dailySongs({ source, cookie, pacmToken }) {
     if (source === 'migu') {
@@ -162,10 +162,13 @@ export const useHomeStore = defineStore('home', () => {
       return;
     }
     target.value = { status: 'loading', items: [], error: '' };
+    const pending = target.value;
     try {
       const items = await run();
+      if (target.value !== pending) return;
       target.value = { status: items.length > 0 ? 'ready' : 'empty', items, error: '' };
     } catch (err) {
+      if (target.value !== pending) return;
       const picked = classifyError(err);
       target.value = { status: picked.status, items: [], error: picked.error };
     }
@@ -178,7 +181,7 @@ export const useHomeStore = defineStore('home', () => {
 
   async function loadNewSongs(force = false): Promise<void> {
     if (!force && (newSongs.value.status === 'ready' || newSongs.value.status === 'loading')) return;
-    await fill(newSongs, () => source.newSongs(12));
+    await fill(newSongs, () => source.newSongs(12, sourceOf.value));
   }
 
   /**
@@ -196,15 +199,15 @@ export const useHomeStore = defineStore('home', () => {
       // 于是咪咕分支必然落 unsupported —— 这是如实反映，不是漏做。
       pacmToken: '',
     };
-    daily.value = { status: 'loading', items: [], error: '' };
-    try {
-      const items = await source.dailySongs(input);
-      daily.value = { status: items.length > 0 ? 'ready' : 'empty', items, error: '' };
-    } catch (err) {
-      const picked = classifyError(err);
-      daily.value = { status: picked.status, items: [], error: picked.error };
-    }
+    await fill(daily,() => source.dailySongs(input));
   }
+
+  watch(sourceOf, () => {
+    recommend.value = blank();
+    newSongs.value = blank();
+    daily.value = blank();
+    hot.value = blank();
+  },{flush:'sync'});
 
   /**
    * 登录态就绪通常**晚于**首页首拉：config 要从磁盘异步装载，扫码登录更是运行中途才写入。

@@ -6,11 +6,13 @@
  * 只用一个 shallowRef 装状态，避免为了一个迷你窗再引一套响应式体系。
  */
 import { createApp, h, ref } from 'vue';
+import { applyTheme } from './core/themes';
 import MiniView from './views/MiniView.vue';
 // 必须有：--app-bg / --accent 等变量都在这里，漏了 import 迷你窗会是一块没有主题色的黑框
 import './styles/base.css';
 
 interface MiniState {
+  theme?: string;
   title: string;
   artist: string;
   cover: string;
@@ -37,6 +39,10 @@ const state = ref<MiniState>({
 function apply(payload: Partial<MiniState> | null | undefined): void {
   if (!payload) return;
   const next = { ...state.value };
+  if (payload.theme && payload.theme !== next.theme) {
+    applyTheme(payload.theme);
+    next.theme = payload.theme;
+  }
   if (typeof payload.title === 'string') next.title = payload.title;
   if (typeof payload.artist === 'string') next.artist = payload.artist;
   if (typeof payload.cover === 'string') next.cover = payload.cover;

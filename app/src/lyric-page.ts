@@ -38,6 +38,7 @@ type Payload = TrackPayload | TickPayload | StatePayload;
 interface LyricPageApi {
   lyric: {
     onData(handler: (payload: Payload) => void): void;
+    onLocked(handler:(locked:boolean)=>void): void;
     lock(locked: boolean): Promise<boolean>;
     close(): Promise<boolean>;
     cmd(command: string): void;
@@ -82,7 +83,7 @@ export function indexAt(list: readonly LyricLine[], seconds: number): number {
 function paintEmpty(title: string): void {
   lines = [];
   current = -1;
-  if (activeEl) activeEl.textContent = title || '网易云音乐 · 桌面歌词';
+  if (activeEl) activeEl.textContent = title || '晚风音乐 · 桌面歌词';
   if (prevEl) prevEl.textContent = '';
   if (nextEl) nextEl.textContent = '';
 }
@@ -106,6 +107,8 @@ function applyTheme(theme: Record<string, string> | undefined): void {
 function setPlaying(playing: boolean): void {
   const btn = el('btn-play');
   const icon = btn?.querySelector('svg');
+  if (btn?.dataset.playing===String(playing)) return;
+  if (btn) btn.dataset.playing=String(playing);
   if (icon) icon.innerHTML = playing ? PAUSE_SVG : PLAY_SVG;
   if (btn) btn.title = playing ? '暂停' : '播放';
 }
@@ -124,13 +127,12 @@ function handle(payload: Payload): void {
         ? { kind: 'tick', time: payload.time }
         : { kind: 'state' };
   if (payload.kind === 'track') {
-    applyTheme(undefined);
     if (!payload.lines.length) {
       paintEmpty(payload.title);
       return;
     }
     lines = payload.lines;
-    current = -1;
+    current = -2;
     paintIndex(-1);
   } else if (payload.kind === 'tick') {
     setPlaying(payload.playing);
@@ -148,6 +150,11 @@ function bind(): void {
     return;
   }
   api.lyric.onData(handle);
+  api.lyric.onLocked(value=>{locked=value;paintLock()});
+  void window.api.system.shortcutStatus().then(({desktopLyric})=>{
+    const btn=el('btn-lock');
+    if(btn) btn.title=desktopLyric.ok?'锁定歌词 · '+desktopLyric.accelerator+' 解锁':'锁定歌词 · 可从系统托盘解锁';
+  });
   el('btn-play')?.addEventListener('click', () => api.lyric.cmd('toggle'));
   el('btn-prev')?.addEventListener('click', () => api.lyric.cmd('prev'));
   el('btn-next')?.addEventListener('click', () => api.lyric.cmd('next'));

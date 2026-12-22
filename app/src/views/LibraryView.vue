@@ -1,20 +1,6 @@
 <script setup lang="ts">
-/**
- * 我的音乐（S6）—— 用户自己的库。
- *
- * 布局：左侧分类入口 + 右侧内容区。
- *   我喜欢的音乐 / 最近播放 / 播放历史 / 我创建的歌单 / 我收藏的歌单
- *
- * 数据来源分工（别再让两套状态各自漂移）：
- *   收藏 → stores/favorites（镜像 config.favorites，key 去重）
- *   历史 → stores/history（config.extra.history，全量）
- *   歌单 → stores/playlists（config.extra.playlists / collectedPlaylists）
- *   最近播放 → 直接读 history 的前 30 条（与 config.recent 同语义，但带时间戳）
- *
- * 收藏状态的即时反馈靠 store 响应式自动生效：favorites.songs 一变，
- * 这里所有用到它的计算属性都会重算，不需要手动重绘列表。
- */
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { storeToRefs } from 'pinia';
 import Cover from '../components/Cover.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import HistoryList from '../components/HistoryList.vue';
@@ -42,16 +28,15 @@ const player = usePlayerStore();
 const toast = useToastStore();
 const nav = useNavigationStore();
 
-type Section = 'favorites' | 'recent' | 'history' | 'created' | 'collected';
-
-const section = ref<Section>('favorites');
-/** 当前打开的歌单（local） */
-const openPlaylistId = ref('');
+const {section,playlistId:openPlaylistId} = storeToRefs(nav);
 const openPlaylist = computed<LocalPlaylist | null>(() =>
   openPlaylistId.value ? playlists.byId(openPlaylistId.value) : null,
 );
 /** 非空时整个内容区换成 PlaylistEditView（nav.ts 归协调者，这里用页内切换） */
 const editingId = ref('');
+watch([section, openPlaylistId], () => {
+  if (section.value !== 'created' || editingId.value !== openPlaylistId.value) editingId.value = '';
+});
 
 
 // ---------------------------------------------------------------- 弹窗状态
@@ -63,25 +48,8 @@ const pendingDeleteId = ref('');
 const ioOpen = ref(false);
 const ioMode = ref<'export' | 'import'>('export');
 
-const SECTIONS: { key: Section; label: string; icon: 'album' | 'music' | 'queue' | 'library' }[] = [
-  { key: 'favorites', label: '我喜欢的音乐', icon: 'album' },
-  { key: 'recent', label: '最近播放', icon: 'music' },
-  { key: 'history', label: '播放历史', icon: 'queue' },
-  { key: 'created', label: '我创建的歌单', icon: 'library' },
-  { key: 'collected', label: '我收藏的歌单', icon: 'library' },
-];
-
-function sectionCount(key: Section): number {
-  if (key === 'favorites') return favorites.count;
-  if (key === 'recent') return history.recent30.length;
-  if (key === 'history') return history.count;
-  if (key === 'created') return playlists.count;
-  return playlists.collectedCount;
-}
-
-// ---------------------------------------------------------------- 列表数据
 const favoriteSongs = computed<readonly Song[]>(() => favorites.songs);
-const recentSongs = computed<readonly Song[]>(() => history.recent30.map((e) => e.song));
+const recentSongs = computed<readonly Song[]>(() => config.recent);
 const historyGroups = computed(() => history.groups);
 
 const currentList = computed<readonly Song[]>(() => {
@@ -91,8 +59,8 @@ const currentList = computed<readonly Song[]>(() => {
 });
 
 const emptyText = computed(() => {
-  if (section.value === 'favorites') return '还没有收藏：在歌曲行上点收藏，或从歌单详情里收藏';
-  return '还没有播放记录：播一首歌就会出现在这里';
+  if (section.value === 'favorites') return '点击歌曲旁的爱心，就能在这里找到它';
+  return '还没有播放记录';
 });
 
 // ---------------------------------------------------------------- 播放
@@ -205,52 +173,11 @@ function openLocal(playlist: LocalPlaylist): void {
   section.value = 'created';
 }
 
-onMounted(() => {
-  // 配置可能还没到（App.vue 的 load 是异步的），watch 会在到达后补一次
-  history.startTracking();
-  history.hydrate();
-  playlists.hydrate();
-  void configLoaded();
-});
-
-async function configLoaded(): Promise<void> {
-  if (!config.loaded) return;
-  history.hydrate();
-  playlists.hydrate();
-}
+const clearingHistory=ref(false);
 </script>
 
 <template>
   <div class="library">
-    <!-- 左侧分类入口 -->
-    <aside class="lb-side">
-      <button
-        v-for="item in SECTIONS"
-        :key="item.key"
-        type="button"
-        class="lb-entry"
-        :class="{ 'is-active': section === item.key && !openPlaylist }"
-        data-testid="library-entry"
-        @click="section = item.key; openPlaylistId = ''"
-      >
-        <Icon :name="item.icon" :size="14" />
-        <span class="lb-entry-label">{{ item.label }}</span>
-        <span class="lb-entry-count">{{ sectionCount(item.key) }}</span>
-      </button>
-
-      <div class="lb-side-foot">
-        <button type="button" class="lb-btn" data-testid="library-create" @click="openCreate">
-          <Icon name="more" :size="13" />
-          新建歌单
-        </button>
-        <button type="button" class="lb-btn" data-testid="library-import" @click="openIO('import')">
-          <Icon name="back" :size="13" />
-          导入歌单
-        </button>
-      </div>
-    </aside>
-
-    <!-- 右侧内容区 -->
     <section v-if="editingId" class="lb-content">
       <PlaylistEditView
         :playlist-id="editingId"
@@ -263,7 +190,7 @@ async function configLoaded(): Promise<void> {
       <!-- 歌单详情 -->
       <template v-if="openPlaylist">
         <header class="ply-head">
-          <Cover :src="openPlaylist.cover" :size="112" :radius="10" fallback-icon="album" />
+          <Cover :src="openPlaylist.cover || openPlaylist.songs[0]?.album.picUrl" :size="112" :radius="10" fallback-icon="album" />
           <div class="ply-meta">
             <div class="ply-kind"><Icon name="library" :size="12" /> 我创建的歌单</div>
             <h2 class="ply-title">{{ openPlaylist.name }}</h2>
@@ -301,11 +228,10 @@ async function configLoaded(): Promise<void> {
             :songs="openPlaylist.songs"
             :active-key="player.songKey"
             :playing="player.playing"
-            empty-text="这个歌单还没有歌：到歌单详情/搜索结果里「加入歌单」"
+            empty-text="右键点击歌曲，选择「添加到歌单」"
             @play="playLocal(openPlaylist, $event)"
             @move="onMove"
             @remove="onRemoveTrack"
-            @favorite="toggleFavorite"
           />
         </div>
       </template>
@@ -315,6 +241,8 @@ async function configLoaded(): Promise<void> {
         <header class="lb-head">
           <h2 class="lb-title">{{ section === 'created' ? '我创建的歌单' : '我收藏的歌单' }}</h2>
           <span class="lb-sub">{{ section === 'created' ? playlists.count : playlists.collectedCount }} 个</span>
+          <button v-if="section==='created'" class="action lb-head-act" data-testid="library-import" @click="openIO('import')">导入歌单</button>
+          <button v-if="section==='created'" class="primary-action" @click="openCreate"><Icon name="plus"/>新建歌单</button>
         </header>
         <div class="lb-body">
           <div
@@ -322,7 +250,7 @@ async function configLoaded(): Promise<void> {
             class="lb-empty"
           >
             <Icon name="library" :size="24" />
-            <p>{{ section === 'created' ? '还没有歌单：点左下角「新建歌单」' : '还没有收藏线上歌单' }}</p>
+            <p>{{ section === 'created' ? '点击「新建歌单」收藏喜欢的音乐' : '还没有收藏线上歌单' }}</p>
           </div>
 
           <div v-else class="ply-grid">
@@ -334,7 +262,7 @@ async function configLoaded(): Promise<void> {
                 data-testid="playlist-card"
                 @click="openLocal(item)"
               >
-                <Cover :src="item.cover" :size="112" :radius="8" fallback-icon="album" />
+                <Cover :src="item.cover || item.songs[0]?.album.picUrl" :size="112" :radius="8" fallback-icon="album" />
                 <div class="ply-card-name s3-truncate">{{ item.name }}</div>
                 <div class="ply-card-sub">{{ item.songs.length }} 首</div>
                 <div class="ply-card-ops">
@@ -374,13 +302,14 @@ async function configLoaded(): Promise<void> {
       <template v-else-if="section === 'history'">
         <header class="lb-head">
           <h2 class="lb-title">播放历史</h2>
-          <span class="lb-sub">{{ history.count }} 条 · 最多保留 5000 条</span>
+          <span class="lb-sub">{{ history.count }} 条</span>
+          <button class="action lb-head-act" @click="nav.library('recent')">最近播放</button>
           <button
             v-if="history.count > 0"
             type="button"
-            class="lb-btn lb-btn-danger lb-head-act"
+            class="lb-btn lb-btn-danger"
             data-testid="history-clear"
-            @click="clearHistory"
+            @click="clearingHistory=true"
           >
             清空历史
           </button>
@@ -401,14 +330,15 @@ async function configLoaded(): Promise<void> {
       <template v-else>
         <header class="lb-head">
           <h2 class="lb-title">{{ section === 'favorites' ? '我喜欢的音乐' : '最近播放' }}</h2>
-          <span class="lb-sub">{{ section === 'favorites' ? favorites.count : recentSongs.length }} 首</span>
+          <span class="lb-sub">{{ currentList.length }} 首</span>
+          <button v-if="section==='recent'" class="action lb-head-act" @click="nav.library('history')"><Icon name="clock"/>播放历史</button>
+          <button class="primary-action" :class="{'lb-head-act':section==='favorites'}" :disabled="!currentList.length" @click="play(0)"><Icon name="play"/>播放全部</button>
         </header>
         <div class="lb-body">
           <SongList
             :songs="currentList"
             :active-key="player.songKey"
             :playing="player.playing"
-            :show-album="false"
             :empty-text="emptyText"
             @play="play"
           />
@@ -417,6 +347,7 @@ async function configLoaded(): Promise<void> {
     </section>
 
     <!-- 弹窗 -->
+    <ConfirmDialog :open="clearingHistory" title="清空播放历史" message="最近播放和历史记录都会清空。收藏与歌单将保留。" danger confirm-text="清空" @cancel="clearingHistory=false" @confirm="clearingHistory=false;clearHistory()"/>
     <PromptDialog
       :open="promptOpen"
       title="新建歌单"
@@ -456,67 +387,6 @@ async function configLoaded(): Promise<void> {
   overflow: hidden;
 }
 
-/* ---------------------------------------------------------- 左侧入口 */
-.lb-side {
-  flex: 0 0 196px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 14px 10px 12px;
-  border-right: 1px solid var(--app-border);
-  overflow-y: auto;
-}
-
-.lb-entry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.lb-entry:hover {
-  background: var(--item-hover);
-  color: var(--text-strong);
-}
-
-.lb-entry.is-active {
-  background: var(--item-active);
-  color: var(--text-strong);
-}
-
-.lb-entry-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lb-entry-count {
-  font-size: 10px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.lb-side-foot {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--app-border);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-/* ---------------------------------------------------------- 右侧内容 */
 .lb-content {
   flex: 1;
   min-width: 0;
@@ -528,14 +398,14 @@ async function configLoaded(): Promise<void> {
 .lb-head {
   flex: 0 0 auto;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  padding: 16px 24px 10px;
+  padding: 16px var(--gutter) 22px;
 }
 
 .lb-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 24px;
   font-weight: 600;
   color: var(--text-strong);
 }
@@ -553,7 +423,7 @@ async function configLoaded(): Promise<void> {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 24px 20px;
+  padding: 0 var(--gutter) 20px;
 }
 
 .lb-empty {

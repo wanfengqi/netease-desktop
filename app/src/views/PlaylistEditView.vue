@@ -16,7 +16,6 @@ import PlaylistIOPanel from '../components/PlaylistIOPanel.vue';
 import PlaylistTrackList from '../components/PlaylistTrackList.vue';
 import type { Song, SongSource } from '../data/normalize';
 import { importPlaylistJSON } from '../core/playlistIO';
-import { useFavoritesStore } from '../stores/favorites';
 import { usePlayerStore } from '../stores/player';
 import { usePlaylistsStore, type LocalPlaylist } from '../stores/playlists';
 import { useToastStore } from '../stores/toast';
@@ -29,7 +28,6 @@ const emit = defineEmits<{
 }>();
 
 const playlists = usePlaylistsStore();
-const favorites = useFavoritesStore();
 const player = usePlayerStore();
 const toast = useToastStore();
 
@@ -95,10 +93,6 @@ function onRemove(payload: { index: number; song: Song }): void {
   toast.push('已移除《' + payload.song.name + '》');
 }
 
-function onFavorite(song: Song): void {
-  const on = favorites.toggle(song);
-  toast.push(on ? '已收藏《' + song.name + '》' : '已取消收藏《' + song.name + '》');
-}
 
 // ---------------------------------------------------------------- 批量添加
 const importOpen = ref(false);
@@ -277,22 +271,21 @@ function onConfirmDelete(): void {
           曲目管理
           <span class="ev-count">{{ playlist.songs.length }} 首</span>
         </h3>
-        <p class="ev-tip">拖动左侧手柄排序；点右侧 × 从歌单移除（不影响收藏与历史）。</p>
+        <p class="ev-tip">拖动左侧手柄排序。点右侧 × 仅从此歌单移除。</p>
         <PlaylistTrackList
           :songs="playlist.songs"
           :active-key="player.songKey"
           :playing="player.playing"
-          empty-text="还没有歌：用下面的「批量添加」贴入 source:id 或导出的 JSON"
+          empty-text="在歌曲的更多菜单中选择「添加到歌单」即可添加。"
           @play="play"
           @move="onMove"
           @remove="onRemove"
-          @favorite="onFavorite"
         />
       </section>
 
       <!-- 批量添加 -->
-      <section class="ev-card">
-        <h3 class="ev-card-title">批量添加</h3>
+      <details class="ev-card">
+        <summary class="ev-card-title">批量添加歌曲</summary>
         <div class="ev-two">
           <div class="ev-col">
             <div class="ev-label">粘贴 source:id（每行一个，或逗号分隔）</div>
@@ -313,7 +306,7 @@ function onConfirmDelete(): void {
           </div>
 
           <div class="ev-col">
-            <div class="ev-label">粘贴导出的 JSON（沿用同一套校验）</div>
+            <div class="ev-label">粘贴导出的歌单 JSON</div>
             <textarea
               v-model="jsonText"
               class="ev-input ev-area ev-mono"
@@ -333,12 +326,12 @@ function onConfirmDelete(): void {
         <ul v-if="jsonIssues.length > 0" class="ev-issues" data-testid="edit-json-issues">
           <li v-for="(line, i) in jsonIssues" :key="i" class="ev-issue">{{ line }}</li>
         </ul>
-      </section>
+      </details>
 
-      <!-- 危险操作 -->
+      <!-- 删除歌单 -->
       <section class="ev-card ev-danger-card">
         <h3 class="ev-card-title">危险操作</h3>
-        <p class="ev-tip">删除歌单不可恢复；歌单里的歌曲记录会一并删除（收藏与播放历史不受影响）。</p>
+        <p class="ev-tip">删除后无法恢复歌单。收藏、播放历史和本地音乐文件会保留。</p>
         <button
           type="button"
           class="ev-btn ev-btn-danger"
@@ -372,6 +365,9 @@ function onConfirmDelete(): void {
 </template>
 
 <style scoped>
+summary{cursor:pointer}
+.ev-card summary.ev-card-title{display:list-item;margin:0}
+.ev-card[open] summary.ev-card-title{margin-bottom:15px}
 .edit-view {
   flex: 1;
   min-height: 0;

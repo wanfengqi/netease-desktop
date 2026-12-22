@@ -44,12 +44,14 @@ const emit = defineEmits<{
 const name = ref('');
 const description = ref('');
 const cover = ref('');
+const coverError=ref('');
 
 watch(
   () => props.open,
   (open) => {
     if (!open) return;
     name.value = props.initialName;
+    coverError.value='';
     description.value = props.initialDescription;
     cover.value = props.initialCover;
   },
@@ -61,34 +63,42 @@ function onPickCover(event: Event): void {
   const file = input.files?.[0];
   if (!file) return;
   // 超过 2MB 的图直接读成 data URL 会把配置撑大，这里挡掉
-  if (file.size > 2 * 1024 * 1024) return;
+  input.value='';
+  if(file.size>2*1024*1024 || !file.type.startsWith('image/')){
+    coverError.value='请选择不超过 2 MB 的图片';
+    return;
+  }
+  coverError.value='';
   const reader = new FileReader();
   reader.onload = () => {
     cover.value = typeof reader.result === 'string' ? reader.result : '';
   };
+  reader.onerror=()=>{coverError.value='封面读取失败，请重新选择'};
   reader.readAsDataURL(file);
-  input.value = '';
 }
 
-function submit(): void {
+function submit(event?:KeyboardEvent): void {
+  if (event?.isComposing || !name.value.trim()) return;
   emit('submit', { name: name.value.trim(), description: description.value.trim(), cover: cover.value });
 }
+const modal=ref<HTMLDialogElement>();
+watch(modal, el=>el?.showModal());
 </script>
 
 <template>
-  <div v-if="open" class="mask" @click.self="emit('cancel')">
-    <div class="dialog" role="dialog" aria-modal="true" data-testid="prompt-dialog">
+  <dialog v-if="open" ref="modal" class="mask" :aria-label="title" @cancel.prevent="emit('cancel')" @click.self="emit('cancel')">
+    <div class="dialog" data-testid="prompt-dialog">
       <h3 class="dlg-title">{{ title }}</h3>
 
       <label class="field">
         <span class="field-label">{{ nameLabel }}</span>
         <input
-          v-model="name"
+          autofocus v-model="name"
           type="text"
           class="field-input"
           data-testid="prompt-name"
           maxlength="60"
-          placeholder="给歌单起个名字"
+          placeholder="给歌单起个名字" required
           @keydown.enter="submit"
         />
       </label>
@@ -119,18 +129,24 @@ function submit(): void {
         </div>
       </div>
 
+      <p v-if="coverError" role="alert">{{coverError}}</p>
       <div class="dlg-actions">
         <button type="button" class="btn btn-ghost" @click="emit('cancel')">{{ '取消' }}</button>
-        <button type="button" class="btn btn-accent" data-testid="prompt-submit" @click="submit">
+        <button type="button" class="btn btn-accent" data-testid="prompt-submit" :disabled="!name.trim()" @click="submit()">
           {{ confirmText }}
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
+button:disabled{opacity:.45;cursor:default}
+[role=alert]{color:var(--accent);font-size:12px}
+.mask::backdrop{background:transparent}
 .mask {
+  max-height:none;max-width:none;height:100vh;width:100vw;
+  color:inherit;margin:0;padding:0;border:0;
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
@@ -141,6 +157,7 @@ function submit(): void {
 }
 
 .dialog {
+  max-height:calc(100vh - 38px);overflow:auto;
   width: 420px;
   max-width: calc(100vw - 48px);
   padding: 18px 20px 16px;
@@ -151,8 +168,8 @@ function submit(): void {
 }
 
 .dlg-title {
-  margin: 0 0 14px;
-  font-size: 14px;
+  margin: 0 0 16px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--text-strong);
 }

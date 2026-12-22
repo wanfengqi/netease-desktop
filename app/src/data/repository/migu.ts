@@ -49,6 +49,7 @@ import type {
 
 /** 渲染层可见的 window.api.migu 子集（注入便于测试） */
 export interface MiguBridge {
+  status?: () => Promise<{ loaded: boolean; loadError: string }>;
   searchSong: (keywords: string, page?: number) => Promise<MiguCallResult>;
   searchSinger: (keywords: string, page?: number) => Promise<MiguCallResult>;
   searchAlbum: (keywords: string, page?: number) => Promise<MiguCallResult>;
@@ -62,6 +63,7 @@ export interface MiguBridge {
   getSongInfo: (contentIds: string) => Promise<MiguCallResult>;
   getAlbumInfo: (albumId: string) => Promise<MiguCallResult>;
   getTodayRecommend: (pacmToken: string) => Promise<MiguCallResult>;
+  getRankInfo: (rankId:string, page?:number) => Promise<MiguCallResult>;
   getRankIndex: () => Promise<MiguCallResult>;
   getRecommendPlaylist: () => Promise<MiguCallResult>;
   getNewSongList: () => Promise<MiguCallResult>;
@@ -200,16 +202,21 @@ export class MiguRepository {
 
   /** 歌单曲目（data.songList） */
   async playlistSongs(playlistId: string, options: PageQuery = {}): Promise<Paged<Song>> {
-    const size = options.limit ?? 100;
-    const body = await this.call('getPlaylistSong', [playlistId, options.page ?? 1, size]);
+    // 接口实测最多返回 50 首，传入 200 也只得到 50 首。
+    const size = Math.min(options.limit ?? 50, 50);
+    const page = options.page ?? 1;
+    const body = await this.call('getPlaylistSong', [playlistId, page, size]);
     const data = pickData(body, 'migu getPlaylistSong');
-    const items = ((data.songList ?? []) as MiguSongRaw[])
+    const raw = (data.songList ?? []) as MiguSongRaw[];
+    const total = data.totalCount == null ? undefined : Number(data.totalCount);
+    const items = raw
       .map((s) => miguSong(s))
       .filter((s): s is Song => s !== null);
     return {
       items,
-      hasMore: typeof data.totalCount === 'number' ? items.length < data.totalCount : false,
-      total: typeof data.totalCount === 'number' ? data.totalCount : undefined,
+      hasMore: raw.length > 0 && (total != null && Number.isFinite(total)
+        ? (page-1)*size + raw.length < total : Boolean(data.hasNext)),
+      total: Number.isFinite(total) ? total : undefined,
     };
   }
 
@@ -256,6 +263,20 @@ export class MiguRepository {
   // ------------------------------------------------------------ 本期新增
 
   /** 榜单索引：data.contents[] 每个分组下面挂 ZJ-Song-Scroll 项 */
+  async rankSongs(rankId: string, limit = Infinity): Promise<Song[]> {
+    const songs = new Map<string, Song>();
+    for (let page = 1; ; page++) {
+      const data = pickData(await this.call('getRankInfo', [rankId, page]), 'migu getRankInfo');
+      const before = songs.size;
+      for (const raw of (data.contents ?? []) as MiguSingerSongRaw[]) {
+        const song = miguSingerSong(raw);
+        if (song.id) songs.set(String(song.id),song);
+      }
+      if (songs.size >= limit || !data.hasNextPage || songs.size === before || songs.size >= Number(data.totalCount)) break;
+    }
+    return [...songs.values()].slice(0, limit);
+  }
+
   async rankIndex(): Promise<MiguRankGroup[]> {
     const body = await this.call('getRankIndex', []);
     const data = pickData(body, 'migu getRankIndex');

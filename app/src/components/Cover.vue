@@ -22,6 +22,12 @@ const props = withDefaults(
 );
 
 const broken = ref(false);
+const source = computed(() => {
+  if (!/^https?:\/\/p\d+\.music\.126\.net\//i.test(props.src)) return props.src;
+  const src = props.src.replace(/^http:/, 'https:');
+  const px = !props.size || props.size > 96 ? 600 : 160;
+  return src.includes('?') ? src : src + '?param=' + px + 'y' + px;
+});
 
 watch(
   () => props.src,
@@ -36,11 +42,11 @@ const showImage = computed(() => Boolean(props.src) && !broken.value);
 <template>
   <div
     class="cover"
-    :style="{ width: size + 'px', height: size + 'px', borderRadius: radius + 'px' }"
+    :style="{ width: size ? size + 'px' : '100%', height: size ? size + 'px' : '100%', borderRadius: radius + 'px' }"
   >
     <img
       v-if="showImage"
-      :src="src"
+      :src="source"
       :alt="''"
       loading="lazy"
       decoding="async"
@@ -48,7 +54,7 @@ const showImage = computed(() => Boolean(props.src) && !broken.value);
       @error="broken = true"
     />
     <div v-else class="cover-fallback">
-      <Icon :name="fallbackIcon" :size="Math.max(14, Math.round(size * 0.42))" />
+      <Icon :name="fallbackIcon" :size="Math.max(14, Math.round((size || 88) * 0.42))" />
     </div>
   </div>
 </template>

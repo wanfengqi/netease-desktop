@@ -4,7 +4,7 @@
  *
  * 定位策略：先按点击点放，超出视口就向另一侧翻 —— 右键在窗口右边缘时不翻会飞出屏幕。
  */
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 export interface MenuItem {
   id: string;
@@ -24,17 +24,13 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
-const MENU_W = 168;
-const MENU_H = 40;
-
+const root = ref<HTMLElement>();
 const style = computed(() => {
-  const maxX = typeof window === 'undefined' ? 9999 : window.innerWidth;
-  const maxY = typeof window === 'undefined' ? 9999 : window.innerHeight;
-  const w = MENU_W;
-  const h = MENU_H * props.items.length + 8;
-  const left = props.x + w > maxX ? Math.max(4, props.x - w) : props.x;
-  const top = props.y + h > maxY ? Math.max(4, props.y - h) : props.y;
-  return { left: left + 'px', top: top + 'px' };
+  const height = Math.min(window.innerHeight - 16,props.items.length*36+12);
+  return {
+    left:Math.max(8,Math.min(props.x,window.innerWidth-208))+'px',
+    top:Math.max(8,Math.min(props.y,window.innerHeight-height-8))+'px',
+  };
 });
 
 function onGlobalDown(): void {
@@ -42,27 +38,36 @@ function onGlobalDown(): void {
 }
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape') emit('close');
+  if (event.key === 'Escape') {event.stopImmediatePropagation();emit('close');}
+  if (event.key==='ArrowUp'||event.key==='ArrowDown') {
+    event.preventDefault();
+    const buttons=Array.from(root.value?.querySelectorAll('button') ?? []);
+    const current=buttons.indexOf(document.activeElement as HTMLButtonElement);
+    buttons[(current+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();
+  }
 }
 
 onMounted(() => {
   window.addEventListener('mousedown', onGlobalDown);
+  root.value?.querySelector('button')?.focus({preventScroll:true});
+  window.addEventListener('blur', onGlobalDown);
   window.addEventListener('keydown', onKey);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('mousedown', onGlobalDown);
+  window.removeEventListener('blur', onGlobalDown);
   window.removeEventListener('keydown', onKey);
 });
 </script>
 
 <template>
-  <div class="ctx" :style="style" @mousedown.stop>
+  <div ref="root" class="ctx" role="menu" :style="style" @mousedown.stop @contextmenu.prevent>
     <button
       v-for="item in items"
       :key="item.id"
       type="button"
-      class="ctx-item"
+      class="ctx-item" role="menuitem" :title="item.label"
       :class="{ 'is-danger': item.danger }"
       :disabled="item.disabled"
       @click="emit('select', item.id)"
@@ -75,7 +80,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .ctx {
   position: fixed;
-  min-width: 168px;
+  width:200px;max-height:calc(100vh - 16px);overflow:auto;
   padding: 4px;
   border-radius: 8px;
   background: var(--panel-bg);
@@ -92,7 +97,7 @@ onBeforeUnmount(() => {
   text-align: left;
   padding: 8px 10px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 13px; height:36px;flex:none;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
   color: var(--text);
   cursor: pointer;
 }

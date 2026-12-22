@@ -56,7 +56,7 @@ export interface NeteaseBridge {
     params?: Record<string, unknown>,
     cookie?: string,
   ) => Promise<NeteaseRequestResult>;
-  status?: () => Promise<{ ready: boolean; port: number; pid: number }>;
+  status?: () => Promise<{ ready: boolean }>;
 }
 
 export interface NeteaseRepoOptions {
@@ -230,12 +230,17 @@ export class NeteaseRepository {
   }
 
   /**
-   * 播放地址（/song/url/v1）。
+   * 播放地址。首选 /song/url/v1（按设置音质），失败自动回退旧版 /song/url。
+   *
+   * 2026-11 实测：v1 被网易云风控时返回 HTTP 400 + code=-460「检测到您的网络环境存在风险」，
+   * 所有 level 都可能中招（含默认的 exhigh），且同一首歌时好时坏；旧版 /song/url（br=320000）
+   * 同期对全部测试歌曲稳定返回可下载地址，响应同样是 data[] 形状，可直接复用解析。
+   *
    * 无版权/需付费时网易云返回 HTTP 200 + data[0].code=404 + url=null ——
-   * 这不是传输失败，返回 url:null + reason，由调用方决定提示。
+   * 这不是传输失败，返回 url:null + reason，由调用方决定提示（此时也会先试旧接口）。
    */
   async songUrl(id: string | number, level = 'standard'): Promise<PlayUrl> {
-    const body = (await this.req('/song/url/v1', { id, level })) as {
+    interface UrlBody {
       data?: {
         url?: string | null;
         br?: number;
@@ -244,24 +249,51 @@ export class NeteaseRepository {
         /** 未登录/无会员时的试听区间：start/end 单位是**秒**（实测 end=48 → 流 48.2s） */
         freeTrialInfo?: { start?: number; end?: number; fragmentType?: number } | null;
       }[];
-    };
-    const first = body.data?.[0];
-    if (!first) return { url: null, br: 0, auditionMs: 0, level, reason: '响应无 data' };
-    const url = first.url ?? null;
-    const trial = first.freeTrialInfo;
-    // 有区间按区间算；只有标记没区间时保守按 30s（旧写死值，别再扩散成"真实长度"）
-    const auditionMs = trial
-      ? typeof trial.end === 'number'
-        ? Math.max(0, Math.round((trial.end - (trial.start ?? 0)) * 1000))
-        : 30000
-      : 0;
-    return {
-      url,
-      br: first.br ?? 0,
-      auditionMs,
-      level,
-      reason: url ? undefined : 'code=' + (first.code ?? 0) + '（无版权或需要会员）',
-    };
+    }
+    const attempts: { path: string; params: Record<string, unknown>; label: string }[] = [
+      { path: '/song/url/v1', params: { id, level }, label: level },
+      { path: '/song/url', params: { id, br: 320000 }, label: 'legacy' },
+    ];
+    let firstError: unknown = null;
+    let emptyResult: PlayUrl | null = null;
+    for (const attempt of attempts) {
+      let body: UrlBody;
+      try {
+        body = (await this.req(attempt.path, attempt.params)) as UrlBody;
+      } catch (error) {
+        // v1 风控（400/-460）或普通传输失败都进这里：记下首个错误，先试下一条通道
+        firstError ??= error;
+        if (attempt.path === '/song/url/v1') {
+          console.warn('[netease] /song/url/v1 失败，回退旧版 /song/url：', error);
+        }
+        continue;
+      }
+      const first = body.data?.[0];
+      if (!first) {
+        emptyResult ??= { url: null, br: 0, auditionMs: 0, level: attempt.label, reason: '响应无 data' };
+        continue;
+      }
+      const url = first.url ?? null;
+      const trial = first.freeTrialInfo;
+      // 有区间按区间算；只有标记没区间时保守按 30s（旧写死值，别再扩散成"真实长度"）
+      const auditionMs = trial
+        ? typeof trial.end === 'number'
+          ? Math.max(0, Math.round((trial.end - (trial.start ?? 0)) * 1000))
+          : 30000
+        : 0;
+      const result: PlayUrl = {
+        url,
+        br: first.br ?? 0,
+        auditionMs,
+        level: attempt.label,
+        reason: url ? undefined : 'code=' + (first.code ?? 0) + '（无版权或需要会员）',
+      };
+      if (url) return result;
+      // url=null（无版权/VIP）：优先保留 v1 的试听信息，但仍给旧接口一次机会
+      emptyResult ??= result;
+    }
+    if (emptyResult) return emptyResult;
+    throw firstError ?? new TransportError({ message: 'netease 播放地址获取失败' });
   }
 
   /** 评论（/comment/music）。total 是全站累计数，不可当"本歌评论数"用。 */

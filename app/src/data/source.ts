@@ -7,7 +7,7 @@
  *
  * 铁律：音源差异只允许出现在这一层 + repository 的 picker 里。
  */
-import type { Album, Artist, Playlist, Song, SongSource } from './normalize';
+import { key, type Album, type Artist, type Playlist, type Song, type SongSource } from './normalize';
 import type { Paged, PlayUrl } from './repository/types';
 import { migu, netease } from './repository/index';
 import { useConfigStore } from '../stores/config';
@@ -22,13 +22,6 @@ export interface SongUrlResult {
   auditionMs: number;
 }
 
-/** 搜索结果的"分栏"，对应旧版三分栏 */
-export interface SearchBuckets {
-  songs: Song[];
-  playlists: Playlist[];
-  artists: Artist[];
-}
-
 function reasonOf(play: PlayUrl): string | undefined {
   if (play.url) return undefined;
   if (play.reason) return play.reason;
@@ -40,21 +33,14 @@ function reasonOf(play: PlayUrl): string | undefined {
  * 注意：网易云的 url=null 是正常业务返回（无版权），不是异常，不抛错。
  */
 export async function resolveSongUrl(song: Song): Promise<SongUrlResult> {
-  const offline = await window.api.downloads.list();
-  if (song.localPath) {
-    const url = await window.api.local.mediaUrl(song.localPath);
-    return { url, reason: url ? undefined : '本地文件未登记或已移除', level: 'local', auditionMs: 0 };
-  }
-  if (song.source === 'local') {
-    return { url: null, reason: '本地文件路径缺失', level: 'local', auditionMs: 0 };
-  }
-  {
-    const downloaded = offline.records.find((record) => record.status === 'completed' && record.id === song.source + ':' + String(song.id));
-    if (downloaded) {
-      const url = await window.api.local.mediaUrl(downloaded.localPath);
-      if (url) return { url, level: 'offline', auditionMs: 0 };
-    }
-  }
+  const url = await window.api.local.mediaUrl(song.localPath ?? '', key(song));
+  if (url) return {url,level:song.source === 'local' ? 'local' : 'offline',auditionMs:0};
+  if (song.source === 'local') return {url:null,reason:'文件已移动或目录未连接，请重新扫描',level:'local',auditionMs:0};
+  return resolveOnlineUrl(song);
+}
+
+export async function resolveOnlineUrl(song: Song): Promise<SongUrlResult> {
+  if (song.source === 'local') return { url:null,reason:'已是本地文件',level:'local',auditionMs:0 };
   const quality = mergeSettings(useConfigStore().config?.extra?.settings).quality;
   if (song.source === 'migu') {
     const play = await migu.songUrl(song, quality.migu);
@@ -64,67 +50,43 @@ export async function resolveSongUrl(song: Song): Promise<SongUrlResult> {
   return { url: play.url, reason: reasonOf(play), level: play.level, auditionMs: play.auditionMs };
 }
 
-/** 三分栏搜索：三个请求并发，任一失败不影响其它两栏 */
-export async function searchAll(
-  source: SongSource,
-  keywords: string,
-  limit = 30,
-): Promise<SearchBuckets> {
-  const [songs, playlists, artists] = await Promise.all([
-    searchSongs(source, keywords, limit).catch(() => ({ items: [] as Song[], hasMore: false })),
-    searchPlaylists(source, keywords).catch(() => ({ items: [] as Playlist[], hasMore: false })),
-    searchArtists(source, keywords).catch(() => ({ items: [] as Artist[], hasMore: false })),
-  ]);
-  return { songs: songs.items, playlists: playlists.items, artists: artists.items };
+export async function searchSongs(source: SongSource, keywords: string, page = 1): Promise<Paged<Song>> {
+  const options = {limit:30,page};
+  return source === 'migu' ? migu.searchSongs(keywords,options) : netease.searchSongs(keywords,options);
 }
 
-export async function searchSongs(
-  source: SongSource,
-  keywords: string,
-  limit = 30,
-): Promise<Paged<Song>> {
-  if (source === 'migu') return migu.searchSongs(keywords, { limit });
-  return netease.searchSongs(keywords, { limit });
+export async function searchPlaylists(source: SongSource, keywords: string, page = 1): Promise<Paged<Playlist>> {
+  if (source === 'migu') return migu.searchPlaylists(keywords,{page});
+  return await netease.search(keywords, { type: 1000,page }) as Paged<Playlist>;
 }
 
-export async function searchPlaylists(
-  source: SongSource,
-  keywords: string,
-): Promise<Paged<Playlist>> {
-  if (source === 'migu') return migu.searchPlaylists(keywords);
-  const paged = await netease.search(keywords, { type: 1000 });
-  return { items: paged.items as Playlist[], hasMore: paged.hasMore, total: paged.total };
+export async function searchArtists(source: SongSource, keywords: string, page = 1): Promise<Paged<Artist>> {
+  if (source === 'migu') return migu.searchArtists(keywords,{page});
+  return await netease.search(keywords, { type: 100,page }) as Paged<Artist>;
 }
 
-export async function searchArtists(
-  source: SongSource,
-  keywords: string,
-): Promise<Paged<Artist>> {
-  if (source === 'migu') return migu.searchArtists(keywords);
-  const paged = await netease.search(keywords, { type: 100 });
-  return { items: paged.items as Artist[], hasMore: paged.hasMore, total: paged.total };
+export async function searchAlbums(source: SongSource, keywords: string, page = 1): Promise<Paged<Album>> {
+  if (source === 'migu') return migu.searchAlbums(keywords,{page});
+  return await netease.search(keywords, { type: 10,page }) as Paged<Album>;
 }
 
 /** 歌单曲目。咪咕没有"歌单详情"接口，只有 getPlaylistSong；头部信息用搜索项自带的。 */
-export async function loadPlaylistTracks(playlist: Playlist): Promise<Song[]> {
-  if (playlist.id === undefined || playlist.id === null || playlist.id === '') return [];
+export async function loadPlaylistTracks(playlist: Playlist, page=1): Promise<Paged<Song>> {
+  if (!playlist.id) return {items:[],hasMore:false};
   if (playlist.source === 'migu') {
-    const paged = await migu.playlistSongs(String(playlist.id), { limit: 200 });
-    return paged.items;
+    const id = String(playlist.id);
+    if (id.startsWith('rank:')) return {items:await migu.rankSongs(id.slice(5)),hasMore:false};
+    return migu.playlistSongs(id,{page});
   }
   const detail = await netease.playlistDetail(playlist.id);
-  return detail.tracks;
+  return {items:detail.tracks,hasMore:false};
 }
 
-/** 专辑曲目 */
-export async function loadAlbumTracks(album: Album): Promise<Song[]> {
-  if (album.id === undefined || album.id === null || album.id === '') return [];
-  if (album.source === 'migu') {
-    const paged = await migu.albumSongs(String(album.id), { limit: 200 });
-    return paged.items;
-  }
+export async function loadAlbumTracks(album: Album, page=1): Promise<Paged<Song>> {
+  if (!album.id) return {items:[],hasMore:false};
+  if (album.source === 'migu') return migu.albumSongs(String(album.id),{page});
   const detail = await netease.albumDetail(album.id);
-  return detail.songs;
+  return {items:detail.songs,hasMore:false};
 }
 
 export interface ArtistLoad {

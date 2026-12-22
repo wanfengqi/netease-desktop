@@ -23,6 +23,9 @@ import {
 } from './audio';
 import {
   NO_INDEX as QUEUE_NO_INDEX,
+  addToQueue as appendSong,
+  playNext,
+  moveAt as moveSong,
   clearQueue as clearQueueState,
   createQueue,
   current as currentSong,
@@ -92,6 +95,7 @@ export interface PlayerSnapshot {
 export interface PersistedPlayerState {
   songs: Song[];
   currentKey: SongKey;
+  position?: number;
   mode: PlayMode;
   volume: number;
   muted: boolean;
@@ -182,8 +186,7 @@ export class Player {
   /** 本轮用户操作已经自动重试过几次（每次显式 playAt 归零） */
   private unsupportedRetries = 0;
 
-  /** 最近一次取址失败的原因，供"无版权/VIP"提示使用 */
-  private lastUrlReason = '';
+  private resumeTime = 0;
 
   /** 最近一次取址给的试听片段毫秒数（0 = 整曲） */
   private lastAuditionMs = 0;
@@ -213,9 +216,9 @@ export class Player {
       mode: this.mode,
       playing: this.playing,
       loading: this.loading,
-      currentTime: audio.currentTime,
-      duration: audio.duration,
-      buffered: audio.bufferedEnd,
+      currentTime: audio.hasSource ? audio.currentTime : this.resumeTime,
+      duration: audio.hasSource ? audio.duration : (song?.duration ?? 0) / 1000,
+      buffered: audio.hasSource ? audio.bufferedEnd : 0,
       volume: audio.volume,
       muted: audio.muted,
       lastError: this.lastError,
@@ -250,52 +253,55 @@ export class Player {
 
   /** 整表替换（换列表必须清历史，否则"上一首"会跳到别的列表） */
   setQueue(songs: readonly Song[], index: number = QUEUE_NO_INDEX): void {
+    this.resetSource();
     this.queue = setQueueState(songs, index >= 0 && index < songs.length ? index : QUEUE_NO_INDEX);
     this.emit();
   }
 
   addToQueue(song: Song): void {
-    this.queue = { ...this.queue, items: [...this.queue.items, song] };
+    this.queue = appendSong(this.queue, song);
     this.emit();
   }
 
-  /** "下一首播放"：插到当前曲之后（队列空时退化为 push 并把 index 拨到 0） */
   insertNext(song: Song): void {
-    if (this.queue.items.length === 0 || this.queue.index < 0) {
-      this.queue = {
-        ...this.queue,
-        items: [...this.queue.items, song],
-        index: this.queue.index < 0 ? 0 : this.queue.index,
-      };
-    } else {
-      const items = [...this.queue.items];
-      items.splice(this.queue.index + 1, 0, song);
-      this.queue = { ...this.queue, items };
-    }
+    this.queue = playNext(this.queue, song);
+    this.emit();
+  }
+
+  moveAt(from: number, to: number): void {
+    this.queue = moveSong(this.queue, from, to);
     this.emit();
   }
 
   async removeAt(i: number): Promise<void> {
-    const before = this.queue.items.length;
     const result = removeAtState(this.queue, i);
+    if (result.state === this.queue) return;
+    const continuePlaying = this.playing || this.loading;
     this.queue = result.state;
-    this.emit();
-    if (result.state.items.length === before) return; // 越界删除，什么都没发生
-    if (result.playIndex !== QUEUE_NO_INDEX) {
-      await this.playAt(result.playIndex, { keepHistory: true });
-    } else {
-      this.engine.reset();
-      this.playing = false;
-      this.emit();
+    if (result.removedCurrent) {
+      this.resetSource();
+      if (continuePlaying && result.playIndex !== QUEUE_NO_INDEX) {
+        await this.playAt(result.playIndex, { keepHistory: true });
+        return;
+      }
     }
+    this.emit();
   }
 
-  /** 清空队列 —— **并清历史栈**（旧 2.2 的残留索引问题） */
   clearQueue(): void {
     this.queue = clearQueueState();
-    this.engine.reset();
-    this.playing = false;
+    this.resetSource();
     this.emit();
+  }
+
+  private resetSource(): void {
+    this.resolver.invalidate();
+    this.playing = false;
+    this.loading = false;
+    this.lastAuditionMs = 0;
+    this.lastError = null;
+    this.resumeTime = 0;
+    if (this.engine.hasSource) this.engine.reset();
   }
 
   // ------------------------------------------------------------ 播放
@@ -308,6 +314,7 @@ export class Player {
     if (!isPlayableIndex(this.queue, index)) return;
     this.queue = visit(this.queue, index, { keepHistory: opts.keepHistory });
     this.unsupportedRetries = 0;
+    this.resumeTime = 0;
     await this.loadCurrent();
   }
 
@@ -329,33 +336,34 @@ export class Player {
 
   /** 播放/暂停切换（无音源时返回 false，交给调用方决定播哪首） */
   async toggle(): Promise<boolean> {
-    if (!this.engine.hasSource) {
-      if (!currentSong(this.queue)) return false;
-      await this.loadCurrent();
-      return true;
-    }
-    if (this.engine.snapshot.paused) {
-      await this.engine.play();
-      this.playing = true;
-    } else {
-      this.engine.pause();
-      this.playing = false;
-    }
-    this.emit();
+    if (!this.currentSong) return false;
+    if (this.loading || this.playing) this.pause();
+    else await this.resume();
     return true;
   }
 
   async resume(): Promise<void> {
-    if (!this.engine.hasSource) {
+    if (this.loading || this.playing || !this.currentSong) return;
+    if (!this.engine.hasSource || this.lastError) {
       await this.loadCurrent();
       return;
     }
-    await this.engine.play();
-    this.emit();
+    const token = this.resolver.current;
+    try {
+      await this.engine.play();
+      if (!this.resolver.isCurrent(token)) return;
+      this.playing = !this.engine.snapshot.paused;
+      this.emit();
+    } catch (error) {
+      if (this.resolver.isCurrent(token) && !this.lastError) {
+        this.reportError({ kind: 'unknown', message: this.describePlayFailure(error), code: 0, songKey: currentQueueKey(this.queue) });
+      }
+    }
   }
 
   pause(): void {
-    this.engine.pause();
+    if (this.loading) this.resetSource();
+    else this.engine.pause();
     this.playing = false;
     this.emit();
   }
@@ -405,12 +413,14 @@ export class Player {
 
   /** 进度跳转（0-1） */
   seekRatio(ratio: number): void {
-    this.engine.seekRatio(ratio);
+    if (!this.engine.hasSource && Number.isFinite(ratio)) this.seek(this.snapshot.duration * ratio);
+    else this.engine.seekRatio(ratio);
     this.emit();
   }
 
   seek(seconds: number): void {
-    this.engine.seek(seconds);
+    if (!this.engine.hasSource && Number.isFinite(seconds)) this.resumeTime = Math.max(0, Math.min(this.snapshot.duration, seconds));
+    else this.engine.seek(seconds);
     this.emit();
   }
 
@@ -458,7 +468,9 @@ export class Player {
     if (!state || !Array.isArray(state.songs)) return false;
     const songs = overrideSongs ?? state.songs;
     const index = indexOfKey(songs, state.currentKey);
+    this.resetSource();
     this.queue = createQueue(songs, index);
+    if (index >= 0 && state.position && Number.isFinite(state.position) && state.position > 0) this.resumeTime = state.position;
     if (isPlayMode(state.mode)) this.mode = state.mode;
     if (Number.isFinite(state.volume)) this.engine.setVolume(state.volume);
     this.engine.setMuted(Boolean(state.muted));
@@ -470,7 +482,8 @@ export class Player {
     for (const off of this.offs) off();
     this.offs.length = 0;
     this.listeners.clear();
-    this.engine.pause();
+    this.resetSource();
+    this.engine.dispose();
   }
 
   // ------------------------------------------------------------ 内部
@@ -480,63 +493,40 @@ export class Player {
     const song = currentSong(this.queue);
     if (!song) return;
 
+    const startAt = this.resumeTime;
+    this.resetSource();
     this.loading = true;
-    this.lastError = null;
-    this.lastUrlReason = '';
     this.emit();
 
-    const outcome = await this.resolveUrl(song);
-    if (!outcome.ok) {
-      this.loading = false;
-      if (outcome.stale) {
-        // 过期响应：什么都不做，等后发请求收尾（这就是"点 B 放 A"的修复点）
-        this.emit();
-        return;
-      }
-      this.failWithNoUrl(song, outcome.reason);
+    let reason = '';
+    let auditionMs = 0;
+    const result = await this.resolver.resolve(song, {
+      timeoutMs: this.resolveTimeoutMs,
+      urlFor: async s => {
+        const info = await this.fetchUrl?.(s);
+        reason = info?.reason ?? '';
+        auditionMs = info?.auditionMs ?? 0;
+        return info?.url ?? null;
+      },
+    });
+    if (!this.resolver.isCurrent(result.token)) return;
+    if (!result.url) {
+      this.resumeTime = startAt;
+      this.failWithNoUrl(song, reason || result.error || '无可用播放地址');
       return;
     }
 
+    this.lastAuditionMs = auditionMs;
     try {
-      await this.engine.load(song, outcome.url);
+      await this.engine.load(song, result.url, { startAt: auditionMs && startAt >= auditionMs / 1000 ? 0 : startAt });
+      if (!this.resolver.isCurrent(result.token) || this.lastError) return;
       this.loading = false;
       this.playing = !this.engine.snapshot.paused;
       this.emit();
     } catch (error) {
-      this.loading = false;
-      this.reportError({
-        kind: 'unknown',
-        message: this.describePlayFailure(error),
-        code: 0,
-        songKey: key(song),
-      });
+      if (!this.resolver.isCurrent(result.token) || this.lastError) return;
+      this.reportError({ kind: 'unknown', message: this.describePlayFailure(error), code: 0, songKey: key(song) });
     }
-  }
-
-  /** 取址 + token 校验；stale=true 表示这次响应已经过期，调用方必须静默丢弃 */
-  private async resolveUrl(
-    song: Song,
-  ): Promise<{ ok: true; url: string } | { ok: false; stale: boolean; reason: string }> {
-    if (!this.fetchUrl) {
-      return { ok: false, stale: false, reason: '取址实现未接线' };
-    }
-    const fetcher = this.fetchUrl;
-    const result = await this.resolver.resolve(song, {
-      timeoutMs: this.resolveTimeoutMs,
-      urlFor: async (s) => {
-        const info = await fetcher(s);
-        this.lastUrlReason = info.reason ?? '';
-        this.lastAuditionMs = info.auditionMs ?? 0;
-        return info.url;
-      },
-    });
-    if (!this.resolver.isCurrent(result.token)) {
-      return { ok: false, stale: true, reason: '过期请求（已切歌）' };
-    }
-    if (!result.url) {
-      return { ok: false, stale: false, reason: this.lastUrlReason || result.error || '无可用播放地址' };
-    }
-    return { ok: true, url: result.url };
   }
 
   private failWithNoUrl(song: Song, reason: string): void {
@@ -545,6 +535,7 @@ export class Player {
   }
 
   private reportError(info: PlayErrorInfo): void {
+    this.loading = false;
     this.lastError = info;
     this.playing = false;
     this.emit();
@@ -562,10 +553,12 @@ export class Player {
 
   private bindEngine(): void {
     this.offs.push(this.engine.subscribe('play', () => {
+      if (this.engine.snapshot.paused || !this.engine.hasSource) return;
       this.playing = true;
       this.emit();
     }));
     this.offs.push(this.engine.subscribe('pause', () => {
+      if (!this.engine.snapshot.paused) return;
       this.playing = false;
       this.emit();
     }));
@@ -575,6 +568,7 @@ export class Player {
     this.offs.push(this.engine.subscribe('volumechange', () => this.emit()));
     this.offs.push(this.engine.subscribe('mutedchange', () => this.emit()));
     this.offs.push(this.engine.subscribe('ended', () => {
+      if (!this.engine.hasSource || this.loading) return;
       this.playing = false;
       void this.next(true);
     }));
@@ -584,7 +578,7 @@ export class Player {
   /** 元素报错：区分成因 + 有上限的自愈（旧 2.4） */
   private handleMediaError(): void {
     const song = currentSong(this.queue);
-    if (!song) return;
+    if (!song || !this.engine.hasSource || this.lastError) return;
     const classified = classifyMediaError(this.engine.snapshot.errorCode);
     if (!classified) return;
 
@@ -604,7 +598,7 @@ export class Player {
       this.reportError({
         ...classified,
         songKey: key(song),
-        message: classified.message + '（已重试 ' + this.unsupportedRetries + ' 次，不再重试）',
+        message: classified.message,
       });
       return;
     }

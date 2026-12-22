@@ -1,199 +1,91 @@
 <script setup lang="ts">
-/**
- * 播放队列抽屉（S3）。
- *
- * 故意做到最薄：只管"点哪首 / 删哪首"，播放语义全在 player store。
- * 删当前曲时的续播由 Player.removeAt 负责（它会续播下一条）。
- */
-import { computed } from 'vue';
-import { key } from '../data/normalize';
+import { computed, ref, watch } from 'vue';
 import Icon from './Icon.vue';
-import SongRow from './SongRow.vue';
-import { usePlayerStore } from '../stores/player';
+import Cover from './Cover.vue';
+import TrackRows from './TrackRows.vue';
+import ConfirmDialog from './ConfirmDialog.vue';
+import {openSongMenu} from './SongMenu.vue';
+import {usePlayerStore,formatDuration} from '../stores/player';
 
-const props = defineProps<{ open: boolean }>();
-const emit = defineEmits<{ (e: 'close'): void }>();
-
-const player = usePlayerStore();
-const songs = computed(() => player.queueSongs);
-
-async function play(index: number): Promise<void> {
-  await player.playAt(index);
+const props=defineProps<{open:boolean}>();
+defineEmits<{(e:'close'):void}>();
+const player=usePlayerStore();
+const songs=computed(()=>player.queueSongs);
+const clearOpen=ref(false);
+const rows=ref<InstanceType<typeof TrackRows>>();
+const drag=ref(-1),over=ref(-1);
+function locate() { rows.value?.locate(player.queueIndex); }
+function reset() {drag.value=-1;over.value=-1}
+function move(from:number,to:number) {
+  if(from>=0 && to>=0 && from!==to && to<songs.value.length) player.moveAt(from,to);
+  reset();
 }
-
-async function remove(index: number): Promise<void> {
-  await player.removeAt(index);
-}
-
-function clear(): void {
-  player.clearQueue();
-}
-
-const activeKey = computed(() => player.songKey);
-void key;
-void props;
+watch(()=>props.open,open=>{
+  if(open) locate();
+  else {clearOpen.value=false;reset()}
+},{flush:'post'});
 </script>
-
 <template>
   <transition name="drawer">
-    <aside v-if="open" class="queue-panel">
-      <header class="qp-head">
-        <div class="qp-title">
-          播放队列
-          <span class="qp-count">{{ songs.length }} 首</span>
-        </div>
-        <div class="qp-actions">
-          <button v-if="songs.length > 0" type="button" class="qp-link" @click="clear">清空</button>
-          <button type="button" class="qp-close" title="收起" @click="emit('close')">
-            <Icon name="close" :size="13" />
-          </button>
-        </div>
+    <aside v-if="open" class="queue-panel" aria-label="播放队列">
+      <header>
+        <h2>播放队列 <small>{{ songs.length }} 首</small></h2>
+        <button class="icon-btn" title="收起队列" @click="$emit('close')"><Icon name="close"/></button>
       </header>
-      <div class="qp-body">
-        <div v-if="songs.length === 0" class="qp-empty">队列是空的 —— 在搜索结果里点一首歌</div>
-        <template v-else>
-          <div v-for="(song, i) in songs" :key="song.source + ':' + String(song.id) + '@' + i" class="qp-row">
-            <SongRow
-              :song="song"
-              :index="i"
-              :active-key="activeKey"
-              :playing="player.playing"
-              :show-album="false"
-              @play="play"
-            />
-            <button type="button" class="qp-remove" title="从队列移除" @click.stop="remove(i)">
-              <Icon name="close" :size="12" />
-            </button>
-          </div>
-        </template>
+      <div class="tools" v-if="songs.length">
+        <button :disabled="player.queueIndex<0" @click="locate"><Icon name="wave" :size="14"/>定位当前</button>
+        <button @click="clearOpen=true">清空队列</button>
       </div>
+      <div class="tracks">
+        <p v-if="!songs.length">播放歌曲后，队列会显示在这里</p>
+        <TrackRows v-else ref="rows" :songs="songs" v-slot="{song,index}">
+          <div class="entry" :class="{active:index===player.queueIndex,over:over===index && drag!==index}" draggable="true"
+            @dragstart="drag=index" @dragover.prevent="over=index" @drop.prevent="move(drag,index)" @dragend="reset"
+            @contextmenu.prevent="openSongMenu(song,$event)">
+            <span class="grip" title="拖动排序"><Icon name="grip"/></span>
+            <button class="pick" title="播放或暂停 · Alt + ↑ ↓ 排序" @click="index===player.queueIndex ? player.toggle() : player.playAt(index)"
+              @keydown.alt.up.prevent="move(index,index-1)" @keydown.alt.down.prevent="move(index,index+1)">
+              <Cover :src="song.album.picUrl" :size="37"/>
+              <div class="meta">
+                <div class="s3-truncate">{{ song.name }}</div>
+                <small class="s3-truncate">{{ song.artistText || '未知歌手' }}</small>
+              </div>
+              <Icon v-if="index===player.queueIndex && player.playing" name="wave" :size="16"/>
+              <small v-else>{{ formatDuration(song.duration) }}</small>
+            </button>
+            <button class="icon-btn" :aria-label="'从队列移除 '+song.name" title="从队列移除" @click="player.removeAt(index)"><Icon name="close" :size="14"/></button>
+          </div>
+        </TrackRows>
+      </div>
+      <ConfirmDialog :open="clearOpen" title="清空播放队列？" message="将停止播放，收藏和本地文件会保留。" confirm-text="清空" danger
+        @cancel="clearOpen=false" @confirm="clearOpen=false;player.clearQueue()"/>
     </aside>
   </transition>
 </template>
-
 <style scoped>
-.queue-panel {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 340px;
-  background: var(--panel-bg);
-  border-left: 1px solid var(--app-border);
-  box-shadow: var(--shadow-pop);
-  display: flex;
-  flex-direction: column;
-  z-index: 20;
-}
-
-.qp-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 14px 10px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.qp-title {
-  font-size: 13px;
-  color: var(--text-strong);
-  font-weight: 600;
-}
-
-.qp-count {
-  margin-left: 6px;
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--text-muted);
-}
-
-.qp-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.qp-link {
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 4px;
-}
-
-.qp-link:hover {
-  color: var(--accent);
-  background: var(--item-hover);
-}
-
-.qp-close {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.qp-close:hover {
-  background: var(--item-hover);
-  color: var(--text-strong);
-}
-
-.qp-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.qp-row {
-  position: relative;
-}
-
-.qp-remove {
-  position: absolute;
-  top: 50%;
-  right: 8px;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--panel-hover);
-  color: var(--text-muted);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.qp-row:hover .qp-remove {
-  display: flex;
-}
-
-.qp-empty {
-  padding: 40px 16px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.drawer-enter-active,
-.drawer-leave-active {
-  transition: transform 0.18s ease, opacity 0.18s ease;
-}
-
-.drawer-enter-from,
-.drawer-leave-to {
-  transform: translateX(16px);
-  opacity: 0;
-}
+.queue-panel{position:absolute;inset:0 0 0 auto;width:clamp(362px,34vw,470px);display:flex;flex-direction:column;border-radius:16px 0 0 0;box-shadow:var(--shadow-pop);background:var(--panel-bg);padding:20px 12px 10px;pointer-events:auto}
+header,.tools,.pick,.entry,.tools button{display:flex;align-items:center}
+header,.tools{justify-content:space-between;padding:0 9px}
+h2{margin:0;font-size:20px}
+small{color:var(--text-muted);font-weight:400;display:block;font-size:12px;flex-shrink:0}
+h2 small{display:inline;margin-left:5px}
+.tools{margin:10px 0;border-bottom:1px solid var(--app-border);padding-bottom:10px}
+.tools button,.pick{border:0;background:none;padding:0}
+.tools button{font-size:13px;gap:6px}
+.tools button:hover{color:var(--accent)}
+.tracks{overflow-y:auto;flex:1}
+p{text-align:center;color:var(--text-muted);margin-top:60px}
+.entry{height:56px;gap:4px;padding:0 4px;border-radius:9px;cursor:grab}
+.entry:hover{background:var(--item-hover)}
+.entry.active{background:var(--item-active)}
+.entry.over{box-shadow:inset 0 2px var(--accent)}
+.grip{color:var(--text-muted)}
+.pick{flex:1;min-width:0;color:var(--text-strong);gap:10px;height:100%;text-align:left}
+.pick :deep(img){pointer-events:none}
+.active .pick{color:var(--accent)}
+.meta{flex:1;min-width:0}
+.meta small{margin-top:3px}
+.drawer-enter-active,.drawer-leave-active{transition:transform .2s ease,opacity .18s}
+.drawer-enter-from,.drawer-leave-to{transform:translateX(100%);opacity:0}
+.drawer-leave-active{pointer-events:none}
 </style>

@@ -11,8 +11,18 @@ let mainWin = null;
 let lyricWin = null;
 let miniWin = null;
 
+// 主窗关闭了后台限速，最小化时 document.hidden 仍可能为 false。
+function watchWindow(win) {
+  const report = command => {
+    if (win === (getMini() || getMain())) getMain()?.webContents.send('system:command',command);
+  };
+  for (const name of ['minimize','hide']) win.on(name,()=>report('background'));
+  for (const name of ['restore','show']) win.on(name,()=>report('foreground'));
+}
+
 function setMain(win) {
   mainWin = win;
+  if (win) watchWindow(win);
 }
 
 function getMain() {
@@ -35,6 +45,7 @@ function clearLyric(win) {
 
 function setMini(win) {
   miniWin = win;
+  if (win) watchWindow(win);
 }
 
 function getMini() {

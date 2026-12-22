@@ -32,7 +32,7 @@ function bridgeWith(delays: Record<string, number>, urls: Record<string, string>
     searchSong: noop, searchSinger: noop, searchAlbum: noop, searchPlaylist: noop,
     getLyric: noop, getSingerSong: noop, getSingerAlbum: noop, getAlbumSong: noop,
     getPlaylistSong: noop, getSongInfo: noop, getAlbumInfo: noop, getTodayRecommend: noop,
-    getRankIndex: noop, getRecommendPlaylist: noop, getNewSongList: noop,
+    getRankIndex: noop, getRankInfo: noop, getRecommendPlaylist: noop, getNewSongList: noop,
     getSimilarSongRecommend: noop, getSearchHot: noop,
     fetchText: async () => ({ ok: true, text: '' }),
     getUrlH5V24: async (contentId: string) => {

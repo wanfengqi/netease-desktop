@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import type { Song } from '../../data/normalize';
 import type { HotWord, RecommendPlaylist, ToplistItem } from '../../data/repository/types';
@@ -20,11 +21,11 @@ import {
  * 直接 mock 掉整个 stores/config 模块，避免把 Electron 环境拖进单测。
  */
 
-const configState = {
+const configState = reactive({
   cookie: '',
   source: 'netease' as 'netease' | 'migu',
   recent: [] as Song[],
-};
+});
 
 vi.mock('../config', () => ({
   useConfigStore: () => configState,
@@ -191,6 +192,19 @@ describe('home store: 每日推荐的降级（已知接口限制）', () => {
     expect(store.daily.status).toBe('login-required');
     expect(store.daily.error).toContain('登录');
     expect(store.daily.items).toHaveLength(0);
+  });
+
+  it('切换音源后较慢的旧推荐不能覆盖新歌单', async () => {
+    const store = useHomeStore();
+    let resolve!: (v: RecommendPlaylist[]) => void;
+    const old = new Promise<RecommendPlaylist[]>(done => { resolve = done; });
+    store.configure({ recommendPlaylists: (src) => src === 'migu' ? Promise.resolve([playlist(2)]) : old });
+    const pending = store.loadRecommend();
+    configState.source = 'migu';
+    await store.loadRecommend();
+    resolve([playlist(1)]);
+    await pending;
+    expect(store.recommend.items.map(p => p.id)).toEqual([2]);
   });
 
   it('咪咕音源 -> unsupported（200205 已知限制），不是 error', async () => {

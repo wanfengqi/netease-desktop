@@ -27,6 +27,7 @@ export interface AudioElementLike {
   readonly buffered?: TimeRangesLike;
   play(): Promise<void> | void;
   pause(): void;
+  load?(): void;
   addEventListener(type: string, listener: () => void): void;
   removeEventListener(type: string, listener: () => void): void;
   removeAttribute?(name: string): void;
@@ -86,6 +87,7 @@ export const defaultCrossOriginPolicy: CrossOriginPolicy = (song) =>
 export interface AudioEngineOptions {
   element: AudioElementLike;
   crossOriginPolicy?: CrossOriginPolicy;
+  output?: (song: Song | null, url: string) => AudioElementLike;
   initialVolume?: number;
   initialMuted?: boolean;
 }
@@ -93,6 +95,7 @@ export interface AudioEngineOptions {
 export interface LoadOptions {
   /** 默认 true（旧版 playAt 设完 src 就播放） */
   autoplay?: boolean;
+  startAt?: number;
 }
 
 /** 引擎会派发的全部事件名（顺序即 subscribeAll 的订阅顺序） */
@@ -134,7 +137,8 @@ export function isPlayAbortError(error: unknown): boolean {
 }
 
 export class AudioEngine {
-  private readonly el: AudioElementLike;
+  private el: AudioElementLike;
+  private readonly output?: AudioEngineOptions['output'];
 
   private readonly policy: CrossOriginPolicy;
 
@@ -151,6 +155,7 @@ export class AudioEngine {
 
   constructor(options: AudioEngineOptions) {
     this.el = options.element;
+    this.output = options.output;
     this.policy = options.crossOriginPolicy ?? defaultCrossOriginPolicy;
     this.volume = clampVolume(options.initialVolume ?? options.element.volume);
     this.muted = options.initialMuted ?? false;
@@ -211,10 +216,19 @@ export class AudioEngine {
    * @throws 播放被拒绝且不是 AbortError 时抛出，交由调用方决定是否提示
    */
   async load(song: Song | null, url: string, opts: LoadOptions = {}): Promise<void> {
+    // 一旦接入 Web Audio，元素就不能退回普通解码路径。跨源受限时换回原元素。
+    const next = this.output?.(song, url);
+    if (next && next !== this.el) {
+      this.unbindElementEvents();
+      if (this.hasSource) this.reset();
+      this.el = next;
+      this.bindElementEvents();
+    }
     this.prepareCrossOrigin(song); // 1. 必须在 src 之前
     this.el.src = url; // 2. 再设源
     this.el.volume = this.volume; // 3. 重放音量（新 src 会重置元素状态）
     this.el.muted = this.muted;
+    if (opts.startAt && opts.startAt > 0) this.el.currentTime = opts.startAt;
     if (opts.autoplay === false) return;
     await this.play(); // 4. 最后播放
   }
@@ -297,7 +311,11 @@ export class AudioEngine {
   /** 取址失败时统一走这里：清掉 src，避免下次 toggle 拿旧地址继续播。 */
   reset(): void {
     this.pause();
-    this.el.src = '';
+    // Chromium 会把空字符串 src 解析为当前页面，必须移除属性并中止在途加载。
+    if (this.el.load && this.el.removeAttribute) {
+      this.el.removeAttribute('src');
+      this.el.load();
+    } else this.el.src = '';
   }
 
   subscribe(event: AudioEventName, listener: AudioEventListener): () => void {
@@ -321,11 +339,15 @@ export class AudioEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.unbindElementEvents();
+    this.listeners.clear();
+  }
+
+  private unbindElementEvents(): void {
     for (const { type, handler } of this.boundHandlers) {
       this.el.removeEventListener(type, handler);
     }
     this.boundHandlers.length = 0;
-    this.listeners.clear();
   }
 
   private emit(event: AudioEventName): void {
